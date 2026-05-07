@@ -248,12 +248,6 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
     domain = str(info.get('domain', '')).lower()
     print(f"Data loaded: {n_samples} samples, {n_features} features, domain={domain}")
 
-    # ====== 检测 Agriculture 数据集 → 使用轻量化模型 ======
-    is_agriculture = ('agriculture' in domain)
-    use_lite_model = is_agriculture
-    if use_lite_model:
-        print(">>> Agriculture dataset detected - using LSTM_VAE_Lite (Dense decoder) <<<")
-
     # ====== 自动调整 timesteps：小数据用短窗口，增加序列数以减轻过拟合 ======
     # 目标：至少 400 个序列，否则持续缩短窗口
     while n_samples - timesteps + 1 < 400 and timesteps > 10:
@@ -300,18 +294,22 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
     latent_dim = min(latent_dim, max(2, n_features - 1))
 
     if overfit_risk > 2.5:
-        # 极高风险：Agriculture 这类高自相关低噪声数据
+        # 极高风险：高自相关低噪声数据 → 轻量模型 + 强正则化
+        use_lite_model = True
         lstm_units = [8]
+        decoder_units = [16, 32]
         dropout_rate = 0.55
         l2_reg = 0.008
         kl_target = 0.25
         learning_rate = 0.0002
-        patience = 20
+        patience = 30
         gradient_clip = 0.2
         noise_std = 0.10
         batch_size = max(batch_size, 64)
+        latent_dim = min(latent_dim, 3)
     elif overfit_risk > 1.5:
         # 高风险：Energy 等
+        use_lite_model = False
         lstm_units = [16]
         dropout_rate = 0.4
         l2_reg = 0.003
@@ -323,6 +321,7 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
         batch_size = max(batch_size, 48)
     elif overfit_risk > 0.8:
         # 中等风险：需要足够容量学习时序模式（特别对高噪声数据如 WebTraffic）
+        use_lite_model = False
         lstm_units = [64]
         latent_dim = min(latent_dim, max(4, n_features - 1))
         dropout_rate = 0.3
@@ -335,6 +334,7 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
         batch_size = max(batch_size, 32)
     else:
         # 低风险：Finance 这类高噪声低自相关数据
+        use_lite_model = False
         lstm_units = [64, 32]
         dropout_rate = 0.25
         l2_reg = 0.0005
@@ -347,22 +347,7 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
     # KL 退火
     kl_warmup_epochs = max(8, epochs // 3) if overfit_risk > 1.5 else max(5, epochs // 4)
 
-    # Agriculture: moderate decoder + moderate regularization
-    if use_lite_model:
-        lstm_units = [10]
-        decoder_units = [16, 32]          # moderate decoder
-        dropout_rate = 0.18               # moderate dropout
-        l2_reg = 0.002                    # mild L2
-        kl_target = 0.12                  # mild KL
-        learning_rate = 0.0008            # moderate LR
-        gradient_clip = 0.5               # moderate clip
-        noise_std = 0.02                  # mild noise
-        kl_warmup_epochs = max(8, epochs // 3)
-        batch_size = max(batch_size, 64)
-        latent_dim = min(latent_dim, 3)
-        patience = 30
-
-    print(f"Config: risk={overfit_risk:.2f} latent={latent_dim} lstm={lstm_units}")
+    print(f"Config: risk={overfit_risk:.2f} latent={latent_dim} lstm={lstm_units} lite={use_lite_model}")
     print(f"Regularization: dropout={dropout_rate} l2={l2_reg} kl={kl_target} noise={noise_std}")
     print(f"Training: lr={learning_rate} batch={batch_size} patience={patience} clip={gradient_clip}")
 
@@ -377,7 +362,7 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
     val_split_note = 'shuffled'
     print(f"Train/Val ({val_split_note}): {len(train_data_raw)}/{len(val_data)} ratio={val_ratio}")
 
-    # 创建模型 — Agriculture 用轻量版，其余用标准版
+    # 创建模型 — 高风险数据用轻量版（Dense decoder），其余用标准版（LSTM decoder）
     if use_lite_model:
         model = LSTM_VAE_Lite(timesteps, n_features, latent_dim=latent_dim,
                               lstm_units=lstm_units[0] if isinstance(lstm_units, list) else lstm_units,
@@ -657,16 +642,18 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
     }
 
     # ---------- 保存模型权重 ----------
-    import os as _os
+    import os as _os, hashlib
     _model_dir = _os.path.join(_os.path.dirname(__file__), '..', 'backend', 'models')
     _os.makedirs(_model_dir, exist_ok=True)
-    _domain_safe = domain.replace('/', '_').replace('\\', '_')
-    _weight_path = _os.path.join(_model_dir, f'{_domain_safe}.weights.h5')
+    # MD5 哈希作为唯一标识，实现模型与文件解耦
+    _file_hash = hashlib.md5(data_path.encode('utf-8')).hexdigest()[:12]
+    _weight_path = _os.path.join(_model_dir, f'{_file_hash}.weights.h5')
     try:
         model.save_weights(_weight_path)
-        print(f"Model weights saved to: {_weight_path}")
+        print(f"Model weights saved to: {_weight_path} (id: {_file_hash})")
     except Exception as e:
         print(f"Warning: failed to save weights: {e}")
+        _file_hash = None
 
     # 存储前20个样本的真实原始vs重构（仅第一特征，用于前端对比图表）
     n_recon_samples = min(20, n_seq_samples)
@@ -708,7 +695,8 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
         'feature_importance': feature_importance,
         'data_info': info,
         'early_stopped': (patience_counter >= patience),
-        'recon_samples': recon_samples
+        'recon_samples': recon_samples,
+        'model_id': _file_hash
     }
 
     result = convert_to_python_type(result)

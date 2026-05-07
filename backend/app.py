@@ -288,16 +288,18 @@ def get_domain_data(domain):
         # 准备响应数据
         preview_data = df.head(100).to_dict('records')
 
-        # 统计信息
+        # 统计信息（动态识别列名，不硬编码）
+        date_cols = [c for c in df.columns if any(kw in c.lower() for kw in ['date','time','timestamp','start','end'])]
+        anomaly_cols = [c for c in df.columns if any(kw in c.lower() for kw in ['anomaly','label','flag'])]
         stats = {
             'total_samples': len(df),
             'numeric_features': len(numeric_cols),
             'date_range': {
-                'start': str(df['start_date'].iloc[0]) if 'start_date' in df.columns and len(df) > 0 else None,
-                'end': str(df['end_date'].iloc[-1]) if 'end_date' in df.columns and len(df) > 0 else None
+                'start': str(df[date_cols[0]].iloc[0]) if date_cols and len(df) > 0 else None,
+                'end': str(df[date_cols[-1]].iloc[-1]) if date_cols and len(df) > 0 else None
             },
-            'anomaly_count': int(df['is_anomaly'].sum()) if 'is_anomaly' in df.columns else 0,
-            'anomaly_ratio': float(df['is_anomaly'].mean() * 100) if 'is_anomaly' in df.columns else 0
+            'anomaly_count': int(df[anomaly_cols[0]].sum()) if anomaly_cols and df[anomaly_cols[0]].dtype in ['int64','float64'] else 0,
+            'anomaly_ratio': float(df[anomaly_cols[0]].mean() * 100) if anomaly_cols and df[anomaly_cols[0]].dtype in ['int64','float64'] else 0
         }
 
         response = {
@@ -586,7 +588,8 @@ def get_latent_data():
                 'early_stopped': result.get('early_stopped', False),
                 'domain': result.get('domain', 'Unknown'),
                 'anomaly_score_list': result.get('anomaly_score_list', []),
-                'recon_samples': result.get('recon_samples', {})
+                'recon_samples': result.get('recon_samples', {}),
+                'model_id': result.get('model_id', None)
             }
         })
     except Exception as e:
