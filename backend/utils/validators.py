@@ -6,6 +6,8 @@
 import pandas as pd
 import numpy as np
 from typing import Tuple, Dict, List, Optional
+import warnings
+warnings.filterwarnings('ignore', category=RuntimeWarning)
 
 
 class DataValidationError(Exception):
@@ -169,7 +171,7 @@ def _extract_numeric_features(
             # 除非能安全转换
             try:
                 converted = pd.to_numeric(df[col], errors='coerce')
-                if converted.notna().sum() / len(converted) < 0.8:
+                if len(converted) > 0 and converted.notna().sum() / max(len(converted), 1) < 0.8:
                     exclude_cols.add(col)
                 else:
                     df[col] = converted
