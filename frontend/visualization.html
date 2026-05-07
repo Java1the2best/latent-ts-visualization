@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <!-- 引入可视化库 -->
     <script src="/static/lib/echarts.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/echarts-gl@2/dist/echarts-gl.min.js"></script>
     <style>
         /* === 分析行：图表 70% + 诊断面板 30% === */
         .analysis-row {
@@ -160,13 +161,13 @@
             height: 350px;
         }
         .metric-highlight {
-            background: linear-gradient(90deg, #165DFF 0%, #0FC6C2 100%);
+            background: linear-gradient(90deg, #00f2ff 0%, #2dd4bf 100%);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             font-weight: 700;
         }
         .anomaly-highlight {
-            background: linear-gradient(90deg, #FF7D00 0%, #F53F3F 100%);
+            background: linear-gradient(90deg, #ff4d6a 0%, #f59e0b 100%);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             font-weight: 700;
@@ -316,15 +317,18 @@
         <div class="analysis-row">
             <div class="chart-box">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
-                    <h3 style="margin:0;"><i class="fas fa-braille" style="color: #722ED1;"></i> 潜空间2D散点图</h3>
-                    <div class="dimreduce-bar" id="dimReduceBar">
-                        <button class="dimreduce-btn active" data-method="pca">PCA</button>
-                        <button class="dimreduce-btn" data-method="umap">UMAP</button>
-                        <button class="dimreduce-btn" data-method="tsne">t-SNE</button>
-                        <span class="dimreduce-status" id="dimReduceStatus"></span>
+                    <h3 style="margin:0;"><i class="fas fa-braille" style="color: #722ED1;"></i> 潜空间散点图</h3>
+                    <div style="display:flex;gap:8px;align-items:center;">
+                        <div class="dimreduce-bar" id="dimReduceBar">
+                            <button class="dimreduce-btn active" data-method="pca">PCA</button>
+                            <button class="dimreduce-btn" data-method="umap">UMAP</button>
+                            <button class="dimreduce-btn" data-method="tsne">t-SNE</button>
+                        </div>
+                        <button class="dimreduce-btn" id="toggle3D" style="background:rgba(139,92,246,0.15);border-color:rgba(139,92,246,0.3);color:#8b5cf6;">3D</button>
                     </div>
                 </div>
                 <div id="latentSpace2D" class="viz-container"></div>
+                <div id="latentSpace3D" class="viz-container" style="display:none;height:450px;"></div>
             </div>
             <div class="analysis-panel" id="latentPanel">
                 <div class="panel-icon">🎯</div>
@@ -756,7 +760,86 @@
             container.innerHTML = html || '<div style="text-align:center;color:var(--gray-400);">暂无特征重要性数据</div>';
         }
 
-        // ====== 双向联动：点击潜空间点 → 显示重构对比 ======
+        // 3D视图切换
+        var is3D = false;
+        $('#toggle3D').on('click', function() {
+            is3D = !is3D;
+            $(this).toggleClass('active', is3D);
+            if (is3D) {
+                $(this).css({background:'rgba(139,92,246,0.25)',color:'#c4b5fd'});
+                $('#latentSpace2D').hide();
+                $('#latentSpace3D').show();
+                renderLatentSpace3D(_gAllData || {});
+            } else {
+                $(this).css({background:'rgba(139,92,246,0.15)',color:'#8b5cf6'});
+                $('#latentSpace3D').hide();
+                $('#latentSpace2D').show();
+                if (charts['latentSpace2D']) charts['latentSpace2D'].resize();
+            }
+        });
+
+        function renderLatentSpace3D(data) {
+            var container = document.getElementById('latentSpace3D');
+            var z3d = data.z_3d || [];
+            var clusterLabels = data.cluster_labels || [];
+            var clusterNames = data.cluster_names || {};
+            var anomalyScores = data.anomaly_score || [];
+
+            if (z3d.length === 0) {
+                // No 3D data, use 2D + zero
+                var z2d = data.z_2d || [];
+                if (z2d.length === 0) { container.innerHTML = '<div style="color:#64748b;text-align:center;padding:80px;">暂无3D潜空间数据</div>'; return; }
+                z3d = z2d.map(function(p){ return [p[0]||0, p[1]||0, 0]; });
+            }
+
+            var chart = echarts.init(container);
+            charts['latentSpace3D'] = chart;
+
+            var seriesData = {};
+            var clusters = {};
+            z3d.forEach(function(point, idx) {
+                var cluster = clusterLabels[idx] || 0;
+                if (!seriesData[cluster]) { seriesData[cluster] = []; clusters[cluster] = []; }
+                seriesData[cluster].push([point[0]||0, point[1]||0, point[2]||0]);
+                clusters[cluster].push({ idx: idx, score: anomalyScores[idx]||0 });
+            });
+
+            var series = Object.keys(seriesData).map(function(cluster, ci) {
+                var cname = clusterNames[cluster] || 'Cluster ' + cluster;
+                return {
+                    name: cname,
+                    type: 'scatter3D',
+                    data: seriesData[cluster],
+                    symbolSize: 6,
+                    itemStyle: {
+                        color: colors[ci % colors.length],
+                        opacity: 0.85,
+                        shadowBlur: 10,
+                        shadowColor: colors[ci % colors.length]
+                    },
+                    emphasis: { itemStyle: { opacity: 1, shadowBlur: 20, shadowColor: '#00f2ff' } }
+                };
+            });
+
+            chart.setOption({
+                tooltip: {
+                    formatter: function(params) {
+                        return '样本 #' + params.dataIndex + '<br>坐标: [' +
+                            params.value[0].toFixed(4) + ', ' + params.value[1].toFixed(4) + ', ' + params.value[2].toFixed(4) + ']';
+                    }
+                },
+                legend: { data: series.map(function(s){return s.name;}), bottom: 0, textStyle: {color:'#94a3b8'} },
+                grid3D: {
+                    viewControl: { autoRotate: true, autoRotateSpeed: 0.8, distance: 150 },
+                    boxWidth: 120, boxHeight: 120, boxDepth: 120,
+                    environment: '#0a0e14'
+                },
+                xAxis3D: { name: 'Dim 1', nameTextStyle: {color:'#64748b'} },
+                yAxis3D: { name: 'Dim 2', nameTextStyle: {color:'#64748b'} },
+                zAxis3D: { name: 'Dim 3', nameTextStyle: {color:'#64748b'} },
+                series: series
+            });
+        }
         var selectedLatentIdx = -1;
         
         function handleLatentClick(idx, data) {

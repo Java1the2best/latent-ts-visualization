@@ -9,7 +9,8 @@
     <style>
         /* 动态背景 */
         .hero-section {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: linear-gradient(135deg, #0a1628 0%, #1a1040 100%);
+            border: 1px solid rgba(0,242,255,0.1);
             border-radius: 16px;
             padding: 48px 32px;
             color: white;
@@ -62,7 +63,9 @@
         }
         
         .domain-card {
-            background: white;
+            background: var(--card-bg);
+            backdrop-filter: blur(12px);
+            border: var(--border-glass);
             border-radius: 16px;
             padding: 24px;
             cursor: pointer;
