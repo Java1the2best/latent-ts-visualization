@@ -29,6 +29,7 @@ if sys.platform == 'win32':
 sys.path.append(os.path.join(os.path.dirname(__file__), '../model'))
 from train_vae import train_lstm_vae
 from data_loader import TimeMMDDataLoader
+from validators import validate_csv_schema, ValidationError
 
 # 日志配置
 logging.basicConfig(
@@ -364,24 +365,35 @@ def upload_data():
         file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         file.save(file_path)
 
-        # 尝试加载并验证数据 (自动适配格式)
+        # 校验数据质量
         try:
-            data, info = data_loader.load_timemmd_data(file_path)
-            logger.info(f"文件上传成功: {filename}, 样本数: {info.get('n_samples', 0)}")
+            df, meta = validate_csv_schema(file_path)
+            logger.info(f"文件上传成功: {filename}, {meta['n_rows']}行×{meta['n_cols']}特征")
+            warning = ''
+            if meta.get('zero_var_cols'):
+                warning = f"已自动移除 {len(meta['zero_var_cols'])} 个方差为零的列"
             return jsonify({
                 'code': 200,
-                'msg': '上传成功',
+                'msg': '上传成功' + (f'（{warning}）' if warning else ''),
                 'filename': filename,
-                'info': info
+                'info': {
+                    'n_samples': meta['n_rows'],
+                    'n_features': meta['n_cols'],
+                    'feature_names': meta['numeric_cols'][:10]
+                }
             })
+        except ValidationError as e:
+            # 清理无效文件
+            try:
+                os.remove(file_path)
+            except Exception:
+                pass
+            logger.warning(f"文件校验失败: {filename}, error: {e}")
+            return jsonify({'code': 400, 'msg': f'数据校验失败：{str(e)}'})
         except Exception as e:
-            logger.warning(f"文件解析问题: {filename}, error: {e}")
-            return jsonify({
-                'code': 200,
-                'msg': '文件上传成功，但解析时出现问题',
-                'filename': filename,
-                'warning': str(e)
-            })
+            logger.warning(f"文件解析异常: {filename}, error: {e}")
+            return jsonify({'code': 400,
+                           'msg': f'文件格式异常：{str(e)}。请确保 CSV 使用 UTF-8 编码，数值列无中文混杂。'})
 
     return jsonify({'code': 400, 'msg': f'不支持的文件格式，仅支持: {", ".join(ALLOWED_EXTENSIONS)}'})
 
@@ -478,6 +490,12 @@ def train_model():
         if not os.path.exists(file_path):
             return jsonify({'code': 404, 'msg': f'数据文件不存在: {filename}'})
 
+        # 数据质量预检
+        try:
+            _, train_meta = validate_csv_schema(file_path)
+        except ValidationError as e:
+            return jsonify({'code': 400, 'msg': f'数据校验失败：{str(e)}'})
+
         # 校验训练参数
         cleaned_params, err_msg = validate_train_params(body)
         if err_msg:
@@ -567,7 +585,8 @@ def get_latent_data():
                 'anomaly_threshold': result.get('anomaly_threshold', 0.5),
                 'early_stopped': result.get('early_stopped', False),
                 'domain': result.get('domain', 'Unknown'),
-                'anomaly_score_list': result.get('anomaly_score_list', [])
+                'anomaly_score_list': result.get('anomaly_score_list', []),
+                'recon_samples': result.get('recon_samples', {})
             }
         })
     except Exception as e:

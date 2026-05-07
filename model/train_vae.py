@@ -656,6 +656,25 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
         for i, err in enumerate(feature_errors)
     }
 
+    # ---------- 保存模型权重 ----------
+    import os as _os
+    _model_dir = _os.path.join(_os.path.dirname(__file__), '..', 'backend', 'models')
+    _os.makedirs(_model_dir, exist_ok=True)
+    _domain_safe = domain.replace('/', '_').replace('\\', '_')
+    _weight_path = _os.path.join(_model_dir, f'{_domain_safe}.weights.h5')
+    try:
+        model.save_weights(_weight_path)
+        print(f"Model weights saved to: {_weight_path}")
+    except Exception as e:
+        print(f"Warning: failed to save weights: {e}")
+
+    # 存储前20个样本的真实原始vs重构（仅第一特征，用于前端对比图表）
+    n_recon_samples = min(20, n_seq_samples)
+    recon_samples = {
+        'original': sequences[:n_recon_samples, :, 0].tolist(),
+        'reconstructed': x_recon_np[:n_recon_samples, :, 0].tolist()
+    }
+
     # ---------- 结果整合 ----------
     result = {
         'train_time': train_time,
@@ -688,7 +707,8 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
         'z_3d': z_3d.tolist(),
         'feature_importance': feature_importance,
         'data_info': info,
-        'early_stopped': (patience_counter >= patience)
+        'early_stopped': (patience_counter >= patience),
+        'recon_samples': recon_samples
     }
 
     result = convert_to_python_type(result)
