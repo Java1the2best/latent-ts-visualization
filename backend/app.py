@@ -224,7 +224,9 @@ def download_domain():
         if not body:
             return jsonify({'code': 400, 'msg': '请求体不能为空，请发送 JSON 数据'})
 
-        domain = body.get('domain', 'Agriculture')
+        domain = body.get('domain')
+        if not domain:
+            return jsonify({'code': 400, 'msg': '请指定数据领域（domain 参数不能为空）'})
         force = body.get('force', False)
 
         if not isinstance(domain, str) or domain not in data_loader.DOMAINS:
@@ -887,7 +889,14 @@ def entity_too_large(e):
 @app.errorhandler(500)
 def server_error(e):
     logger.error(f"服务器内部错误: {e}")
-    return jsonify({'code': 500, 'msg': '服务器内部错误，请查看日志'}), 500
+    return jsonify({'code': 500, 'msg': '服务器内部错误，请检查后端日志'}), 500
+
+
+@app.errorhandler(Exception)
+def handle_unexpected(e):
+    """全局兜底 — 所有未捕获异常统一返回中文 JSON"""
+    logger.error(f"未捕获异常: {type(e).__name__}: {e}", exc_info=True)
+    return jsonify({'code': 500, 'msg': f'服务器异常（{type(e).__name__}），请联系管理员'}), 500
 
 
 # 全局异常捕获

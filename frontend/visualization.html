@@ -408,15 +408,9 @@
 
         // 加载并渲染所有图表
         function loadAllCharts() {
-            $.get('/api/get-latent-data', function(res) {
-                if (res.code !== 200) {
-                    alert('暂无训练结果，请先完成模型训练！');
-                    window.location.href = '/model-train';
-                    return;
-                }
-
-                const data = res.data;
-                const stats = data.stats || {};
+            apiGet('/api/get-latent-data').then(function(res) {
+                var data = res;
+                var stats = data.stats || {};
 
                 // 保存全局状态供 UMAP 切换使用
                 _gAllData = data;
@@ -457,9 +451,11 @@
                 // 6. 智能诊断文本
                 generateAllDiagnostics(data, stats);
 
-            }).fail(function(err) {
-                console.error('获取数据失败：', err);
-                alert('获取数据失败，请刷新页面重试！');
+            }).catch(function(err) {
+                // apiGet already handled the toast; 404 means no training results
+                if (err && err.code === 404) {
+                    window.location.href = '/model-train';
+                }
             });
         }
         
@@ -1271,31 +1267,18 @@
             if (method === 'umap') params = { n_neighbors: 15, min_dist: 0.1 };
             if (method === 'tsne') params = { perplexity: 30 };
 
-            $.ajax({
-                url: '/api/reduce-latent',
-                type: 'POST',
-                contentType: 'application/json',
-                data: JSON.stringify({ method: method, params: params }),
-                success: function(res) {
-                    if (res.code === 200) {
-                        currentDimMethod = method;
-                        // Update the latent chart with new 2D coordinates
-                        var newZ2d = res.data.z_2d;
-                        var chart = charts['latentSpace2D'];
-                        if (chart && newZ2d) {
-                            // Rebuild series data with new coords but same labels/scores
-                            // We need the original anomaly_scores and cluster_labels
-                            // Store them globally during loadAllCharts
-                            rebuildLatentChart(newZ2d);
-                        }
-                        var ev = res.data.explained_variance;
-                        var status = method.toUpperCase() + (ev ? ' (解释方差: ' + (ev*100).toFixed(1) + '%)' : '');
-                        $('#dimReduceStatus').text(status).css('color', '#00B42A');
-                    }
-                },
-                error: function() {
-                    $('#dimReduceStatus').text('失败').css('color', '#F53F3F');
+            apiPost('/api/reduce-latent', { method: method, params: params }).then(function(res) {
+                currentDimMethod = method;
+                var newZ2d = res.z_2d;
+                var chart = charts['latentSpace2D'];
+                if (chart && newZ2d) {
+                    rebuildLatentChart(newZ2d);
                 }
+                var ev = res.explained_variance;
+                var status = method.toUpperCase() + (ev ? ' (' + (ev*100).toFixed(1) + '%)' : '');
+                $('#dimReduceStatus').text(status).css('color', '#00B42A');
+            }).catch(function() {
+                $('#dimReduceStatus').text('').css('color', '#F53F3F');
             });
         });
 

@@ -715,14 +715,21 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
 
 
 if __name__ == '__main__':
-    import tempfile
+    import sys as _sys, os as _os
+    # 测试入口：python train_vae.py <path_to_csv>
+    if len(_sys.argv) > 1:
+        test_path = _sys.argv[1]
+    else:
+        # Fallback: 生成模拟数据测试
+        import tempfile
+        data_loader = TimeMMDDataLoader()
+        test_data = data_loader._generate_realistic_domain_data('WebTraffic', n_samples=1000)
+        with tempfile.NamedTemporaryFile(suffix='.csv', delete=False) as f:
+            test_data.to_csv(f.name, index=False)
+            test_path = f.name
 
-    data_loader = TimeMMDDataLoader()
-    test_data = data_loader._generate_realistic_domain_data('Agriculture', n_samples=1000)
-
-    with tempfile.NamedTemporaryFile(suffix='.csv', delete=False) as f:
-        test_data.to_csv(f.name, index=False)
-        result = train_lstm_vae(f.name, epochs=5, batch_size=16)
-        print("Test completed!")
-        print(f"Training time: {result['train_time']}s")
-        print(f"Anomaly count: {result['anomaly_count']}")
+    result = train_lstm_vae(test_path, epochs=5, batch_size=16)
+    print("Test completed!")
+    print(f"Training time: {result['train_time']}s")
+    print(f"Features: {result['n_features']}, Anomalies: {result['anomaly_count']}")
+    print(f"Model ID: {result.get('model_id', 'N/A')}")
