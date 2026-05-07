@@ -82,19 +82,19 @@ def load_and_validate_csv(file_path: str) -> Tuple[pd.DataFrame, Dict]:
     if len(feature_cols) == 0:
         raise DataValidationError('所有数值列均为空值（全 NaN），无法进行训练')
 
-    # ===== 5. 零方差检查 =====
-    zero_var_cols = [c for c in feature_cols if df[c].nunique() <= 1]
-    if len(zero_var_cols) == len(feature_cols):
-        raise DataValidationError('所有特征列的方差均为 0（每列数据完全相同），无法提取有意义的时序模式')
-    if zero_var_cols:
-        feature_cols = [c for c in feature_cols if c not in zero_var_cols]
-
-    # ===== 6. 行数检查 =====
+    # ===== 5. 行数检查（必须在方差检查之前）=====
     if n_rows < 100:
         raise DataValidationError(
             f'数据行数不足（当前 {n_rows} 行），至少需要 100 行才能进行可靠的 LSTM 时序建模。'
             f'请扩充数据集后再试。'
         )
+
+    # ===== 6. 零方差检查 =====
+    zero_var_cols = [c for c in feature_cols if df[c].nunique() <= 1]
+    if len(zero_var_cols) == len(feature_cols):
+        raise DataValidationError('所有特征列的方差均为 0（每列数据完全相同），无法提取有意义的时序模式')
+    if zero_var_cols:
+        feature_cols = [c for c in feature_cols if c not in zero_var_cols]
 
     # ===== 7. 极端值检查 =====
     for col in feature_cols:
