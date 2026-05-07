@@ -586,3 +586,129 @@ input[type="range"]::-webkit-slider-thumb:hover {
     background-color: var(--danger-color);
     box-shadow: 0 0 8px var(--danger-color);
 }
+
+/* === 上传区域增强 === */
+.file-upload {
+    border: 2px dashed var(--gray-300);
+    border-radius: var(--border-radius-lg);
+    padding: 48px 24px;
+    text-align: center;
+    transition: all 0.3s ease;
+    background: linear-gradient(180deg, #fafbff 0%, #f5f6fa 100%);
+    position: relative;
+    overflow: hidden;
+}
+
+.file-upload::before {
+    content: '';
+    position: absolute;
+    top: -30%;
+    left: -30%;
+    width: 160%;
+    height: 160%;
+    background: radial-gradient(circle at center, rgba(22,93,255,0.03) 0%, transparent 70%);
+    transition: all 0.5s ease;
+}
+
+.file-upload:hover {
+    border-color: var(--primary-color);
+    background: linear-gradient(180deg, #f0f4ff 0%, #e8edff 100%);
+    transform: translateY(-2px);
+    box-shadow: 0 8px 24px rgba(22,93,255,0.1);
+}
+
+.file-upload:hover::before {
+    top: -20%;
+    left: -20%;
+}
+
+.file-upload i {
+    font-size: 48px;
+    color: var(--primary-color);
+    position: relative;
+    z-index: 1;
+    transition: transform 0.3s ease;
+}
+
+.file-upload:hover i {
+    transform: translateY(-4px);
+}
+
+.file-upload p {
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--gray-500);
+    margin-top: 12px;
+    position: relative;
+    z-index: 1;
+}
+
+.file-upload small {
+    position: relative;
+    z-index: 1;
+}
+
+/* === 主按钮增强 === */
+.btn-primary {
+    background: linear-gradient(135deg, #165DFF 0%, #4080FF 100%);
+    color: white;
+    border: none;
+    padding: 10px 24px;
+    border-radius: var(--border-radius-md);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.3s ease;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.btn-primary:hover {
+    background: linear-gradient(135deg, #0E4BD2 0%, #2E6DFF 100%);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 20px rgba(22,93,255,0.3);
+    color: white;
+}
+
+.btn-primary:active {
+    transform: translateY(0);
+}
+
+/* === 卡片悬停微动效 === */
+.card {
+    transition: all 0.3s ease;
+}
+
+.card:hover {
+    box-shadow: var(--shadow-md);
+}
+
+/* === 导航栏阴影 === */
+.navbar {
+    box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+}
+
+/* === 表格行点击反馈 === */
+.table tbody tr {
+    cursor: default;
+}
+
+/* === 响应式：小屏容器边距 === */
+@media (max-width: 768px) {
+    .container {
+        padding: 12px;
+    }
+    .navbar {
+        flex-wrap: wrap;
+        padding: 12px 16px;
+    }
+    .nav-links a {
+        padding: 6px 12px;
+        font-size: 13px;
+    }
+    .card {
+        padding: 16px;
+    }
+}

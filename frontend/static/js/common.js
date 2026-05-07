@@ -3,28 +3,46 @@
  * 提供所有页面共享的 HTTP 请求、通知、导航等功能
  */
 
-// ====== HTTP 请求 ======
+// ====== HTTP 请求（带统一错误处理）======
 
-async function request(url, method = 'GET', data = null) {
-    const options = {
-        method: method,
-        headers: {
-            'Content-Type': 'application/json'
-        }
-    };
+function apiGet(url) {
+    return new Promise(function(resolve, reject) {
+        $.get(url)
+            .done(function(res) {
+                if (res.code === 200) { resolve(res.data || res); }
+                else if (res.code === 404) { showToast('warning', res.msg || '资源不存在'); reject(res); }
+                else if (res.code === 400) { showToast('warning', res.msg || '请求参数错误'); reject(res); }
+                else { showToast('error', res.msg || '服务器内部错误，请稍后重试'); reject(res); }
+            })
+            .fail(function(jqXHR, textStatus) {
+                if (textStatus === 'timeout') { showToast('error', '请求超时，请检查网络连接'); }
+                else if (jqXHR.status === 0) { showToast('error', '无法连接服务器，请确认后端已启动'); }
+                else { showToast('error', '网络异常（' + (jqXHR.status || '未知') + '），请检查服务器状态'); }
+                reject(jqXHR);
+            });
+    });
+}
 
-    if (data && method !== 'GET') {
-        options.body = JSON.stringify(data);
-    }
-
-    try {
-        const response = await fetch(url, options);
-        const result = await response.json();
-        return result;
-    } catch (error) {
-        console.error('请求失败:', error);
-        return { code: 500, msg: '网络异常，请检查服务器连接' };
-    }
+function apiPost(url, data) {
+    return new Promise(function(resolve, reject) {
+        $.ajax({
+            url: url, type: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify(data || {}),
+            success: function(res) {
+                if (res.code === 200) { resolve(res.data || res); }
+                else if (res.code === 404) { showToast('warning', res.msg || '资源不存在'); reject(res); }
+                else if (res.code === 400) { showToast('warning', res.msg || '请求参数错误'); reject(res); }
+                else { showToast('error', res.msg || '服务器内部错误，请稍后重试'); reject(res); }
+            },
+            error: function(jqXHR, textStatus) {
+                if (textStatus === 'timeout') { showToast('error', '请求超时，请检查网络连接'); }
+                else if (jqXHR.status === 0) { showToast('error', '无法连接服务器，请确认后端已启动'); }
+                else { showToast('error', '网络异常（' + (jqXHR.status || '未知') + '），请检查服务器状态'); }
+                reject(jqXHR);
+            }
+        });
+    });
 }
 
 
