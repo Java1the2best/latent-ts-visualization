@@ -224,7 +224,7 @@ def convert_to_python_type(obj, _depth=0):
 
 def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=50):
     """
-    训练LSTM-VAE模型（自适应正则化，防止过拟合）
+    训练LSTM-VAE模型（全动态适配，无硬编码列名）
 
     Args:
         data_path: 数据文件路径
@@ -235,17 +235,26 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
     """
     print(f"Loading data: {data_path}")
 
-    # 使用TimeMMDDataLoader加载数据
-    data_loader = TimeMMDDataLoader()
-    data, info = data_loader.load_timemmd_data(data_path)
+    # 使用动态校验器加载数据 — 自动识别时间列、提取数值特征
+    import sys, os as _os
+    _backend_dir = _os.path.join(_os.path.dirname(__file__), '..', 'backend')
+    sys.path.insert(0, _backend_dir)
+    from utils.validators import load_and_validate_csv
+
+    df, meta = load_and_validate_csv(data_path)
+    feature_names = meta['feature_names']
+    data = df[feature_names].values.astype(np.float32)
 
     n_samples = data.shape[0]
     n_features = data.shape[1]
 
-    if n_samples < 10:
-        raise ValueError(f"数据样本数太少 ({n_samples})，至少需要 10 个样本")
+    # 域检测（保持兼容性，用于日志和报告）
+    data_loader = TimeMMDDataLoader()
+    domain = data_loader._detect_domain(data_path, feature_names)
+    info = {'feature_names': feature_names, 'domain': domain,
+            'n_samples': n_samples, 'n_features': n_features,
+            'time_col': meta.get('time_col')}
 
-    domain = str(info.get('domain', '')).lower()
     print(f"Data loaded: {n_samples} samples, {n_features} features, domain={domain}")
 
     # ====== 自动调整 timesteps：小数据用短窗口，增加序列数以减轻过拟合 ======
