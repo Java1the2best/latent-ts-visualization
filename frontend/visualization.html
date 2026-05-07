@@ -104,6 +104,22 @@
         .report-highlight.warn { background: #FFF7E8; color: #FF7D00; }
         .report-highlight.bad { background: #FFE8E8; color: #F53F3F; }
 
+        /* 降维切换按钮 */
+        .dimreduce-bar { display: flex; gap: 6px; align-items: center; }
+        .dimreduce-btn {
+            padding: 4px 14px;
+            border: 1px solid #C9CDD4;
+            border-radius: 16px;
+            background: white;
+            color: #4E5969;
+            font-size: 12px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .dimreduce-btn:hover { border-color: #722ED1; color: #722ED1; }
+        .dimreduce-btn.active { background: #722ED1; color: white; border-color: #722ED1; }
+        .dimreduce-status { font-size: 11px; color: #86909C; margin-left: 6px; }
+
         /* 响应式：小屏时诊断面板堆到下面 */
         @media (max-width: 900px) {
             .analysis-row {
@@ -276,6 +292,9 @@
                 <a href="/api/export-result" class="btn btn-outline">
                     <i class="fas fa-download"></i> 导出分析结果（CSV）
                 </a>
+                <a href="#" class="btn btn-primary" onclick="openReport(); return false;" style="margin-left:10px;">
+                    <i class="fas fa-file-pdf"></i> 导出诊断报告
+                </a>
             </div>
         </div>
 
@@ -296,7 +315,15 @@
         <!-- 潜空间2D散点图 + 诊断 -->
         <div class="analysis-row">
             <div class="chart-box">
-                <h3><i class="fas fa-braille" style="color: #722ED1;"></i> 潜空间2D散点图</h3>
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+                    <h3 style="margin:0;"><i class="fas fa-braille" style="color: #722ED1;"></i> 潜空间2D散点图</h3>
+                    <div class="dimreduce-bar" id="dimReduceBar">
+                        <button class="dimreduce-btn active" data-method="pca">PCA</button>
+                        <button class="dimreduce-btn" data-method="umap">UMAP</button>
+                        <button class="dimreduce-btn" data-method="tsne">t-SNE</button>
+                        <span class="dimreduce-status" id="dimReduceStatus"></span>
+                    </div>
+                </div>
                 <div id="latentSpace2D" class="viz-container"></div>
             </div>
             <div class="analysis-panel" id="latentPanel">
@@ -387,6 +414,17 @@
 
                 const data = res.data;
                 const stats = data.stats || {};
+
+                // 保存全局状态供 UMAP 切换使用
+                _gAllData = data;
+                _gAnomalyScores = data.anomaly_score || [];
+                _gClusterLabels = data.cluster_labels || [];
+                _gClusterNames = data.cluster_names || {};
+                // Reset dim reduction button
+                currentDimMethod = 'pca';
+                $('.dimreduce-btn').removeClass('active');
+                $('.dimreduce-btn[data-method="pca"]').addClass('active');
+                $('#dimReduceStatus').text('').css('color', '');
 
                 // 更新指标显示
                 $('#reconErrorMean').text(stats.recon_error_mean !== undefined ? stats.recon_error_mean.toFixed(4) : '-');
@@ -552,6 +590,13 @@
             });
             
             chart.setOption({
+                toolbox: {
+                    feature: {
+                        brush: { type: ['rect', 'polygon', 'clear'] }
+                    },
+                    right: 10, top: 0
+                },
+                brush: {},
                 tooltip: {
                     trigger: 'item',
                     formatter: function(params) {
@@ -560,10 +605,32 @@
                     }
                 },
                 legend: { data: series.map(function(s){return s.name;}), bottom: 0, type: 'scroll' },
-                grid: { left: '10%', right: '10%', top: '10%', bottom: '18%' },
+                grid: { left: '10%', right: '10%', top: '45', bottom: '18%' },
                 xAxis: { type: 'value', name: '潜空间维度1', nameLocation: 'middle', nameGap: 25 },
                 yAxis: { type: 'value', name: '潜空间维度2', nameLocation: 'middle', nameGap: 35 },
                 series: series
+            });
+
+            // 刷选事件：高亮选中的样本索引
+            chart.off('brushEnd');
+            chart.on('brushEnd', function(params) {
+                if (params.areas && params.areas.length > 0) {
+                    var brushedIndices = [];
+                    var area = params.areas[0];
+                    if (area.coordRange) {
+                        var xRange = area.coordRange[0];
+                        var yRange = area.coordRange[1];
+                        z2d.forEach(function(p, i) {
+                            if (p[0] >= xRange[0] && p[0] <= xRange[1] && p[1] >= yRange[0] && p[1] <= yRange[1]) {
+                                brushedIndices.push(i);
+                            }
+                        });
+                    }
+                    highlightBrushedPoints(brushedIndices, data);
+                } else {
+                    // Clear brush highlights
+                    highlightBrushedPoints([], data);
+                }
             });
         }
         
@@ -1042,6 +1109,187 @@
             document.getElementById('reconDesc').innerHTML = desc;
             var badge = document.getElementById('reconBadge');
             badge.innerHTML = '<span class="metric-badge ' + badgeClass + '">' + badgeText + '</span>';
+        }
+
+        // ====== 刷选联动高亮 ======
+        function highlightBrushedPoints(indices, data) {
+            var anomalyChart = charts['anomalyScoreDist'];
+            var anomalyScores = data.anomaly_score || [];
+
+            if (anomalyChart && indices.length > 0) {
+                var bins = Array(10).fill(0);
+                var highlightedBins = Array(10).fill(0);
+                anomalyScores.forEach(function(score, i) {
+                    var bi = Math.min(Math.floor(score * 10), 9);
+                    bins[bi]++;
+                });
+                indices.forEach(function(i) {
+                    var score = anomalyScores[i] || 0;
+                    var bi = Math.min(Math.floor(score * 10), 9);
+                    highlightedBins[bi]++;
+                });
+                anomalyChart.setOption({
+                    series: [{
+                        type: 'bar', data: bins.map(function(v,i){
+                            return { value: v, itemStyle: { color: highlightedBins[i] > 0 ? '#FF7D00' : '#165DFF' } };
+                        }),
+                        barWidth: '60%'
+                    }]
+                });
+            } else if (anomalyChart) {
+                var bins2 = Array(10).fill(0);
+                anomalyScores.forEach(function(score) {
+                    var bi = Math.min(Math.floor(score * 10), 9);
+                    bins2[bi]++;
+                });
+                anomalyChart.setOption({
+                    series: [{
+                        type: 'bar', data: bins2.map(function(v){
+                            return { value: v, itemStyle: { color: '#165DFF' } };
+                        }),
+                        barWidth: '60%'
+                    }]
+                });
+            }
+
+            var panel = document.getElementById('reconCompareDesc');
+            if (panel) {
+                if (indices.length === 0) {
+                    panel.innerHTML = '<p>在潜空间图中框选区域，</p><p>可联动查看选中样本的</p><p>异常分数与聚类分布。</p>';
+                } else {
+                    var avgScore = indices.reduce(function(s,i){return s+(anomalyScores[i]||0);},0)/indices.length;
+                    var anomalyCount = indices.filter(function(i){return (anomalyScores[i]||0)>(data.anomaly_threshold||0.5);}).length;
+                    panel.innerHTML = '<p>选中 <b>' + indices.length + '</b> 个样本</p>' +
+                        '<p>均异常分数: <b>' + avgScore.toFixed(4) + '</b></p>' +
+                        '<p>其中异常点: <b>' + anomalyCount + '</b> 个</p>' +
+                        '<p style="font-size:11px;">索引: ' + Math.min.apply(null,indices) + '~' + Math.max.apply(null,indices) + '</p>';
+                }
+            }
+        }
+
+        // ====== PDF 报告导出 ======
+        function openReport() {
+            window.open('/api/report-html', '_blank');
+        }
+
+        // ====== 降维方法切换 ======
+        var currentDimMethod = 'pca';
+        var cachedZ2d = null;
+
+        $('#dimReduceBar').on('click', '.dimreduce-btn', function() {
+            var method = $(this).data('method');
+            if (method === currentDimMethod) return;
+
+            $('.dimreduce-btn').removeClass('active');
+            $(this).addClass('active');
+            $('#dimReduceStatus').text('计算中...').css('color', '#FF7D00');
+
+            var params = {};
+            if (method === 'umap') params = { n_neighbors: 15, min_dist: 0.1 };
+            if (method === 'tsne') params = { perplexity: 30 };
+
+            $.ajax({
+                url: '/api/reduce-latent',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ method: method, params: params }),
+                success: function(res) {
+                    if (res.code === 200) {
+                        currentDimMethod = method;
+                        // Update the latent chart with new 2D coordinates
+                        var newZ2d = res.data.z_2d;
+                        var chart = charts['latentSpace2D'];
+                        if (chart && newZ2d) {
+                            // Rebuild series data with new coords but same labels/scores
+                            // We need the original anomaly_scores and cluster_labels
+                            // Store them globally during loadAllCharts
+                            rebuildLatentChart(newZ2d);
+                        }
+                        var ev = res.data.explained_variance;
+                        var status = method.toUpperCase() + (ev ? ' (解释方差: ' + (ev*100).toFixed(1) + '%)' : '');
+                        $('#dimReduceStatus').text(status).css('color', '#00B42A');
+                    }
+                },
+                error: function() {
+                    $('#dimReduceStatus').text('失败').css('color', '#F53F3F');
+                }
+            });
+        });
+
+        var _gAnomalyScores = [];
+        var _gClusterLabels = [];
+        var _gClusterNames = {};
+        var _gAllData = {};
+
+        function rebuildLatentChart(newZ2d) {
+            var chart = charts['latentSpace2D'];
+            if (!chart) return;
+
+            var seriesData = {};
+            newZ2d.forEach(function(point, idx) {
+                var cluster = _gClusterLabels[idx] || 0;
+                if (!seriesData[cluster]) seriesData[cluster] = [];
+                seriesData[cluster].push({
+                    value: [point[0] || 0, point[1] || 0],
+                    score: _gAnomalyScores[idx] || 0,
+                    idx: idx
+                });
+            });
+
+            var series = Object.keys(seriesData).map(function(cluster, ci) {
+                var cname = _gClusterNames[cluster] || 'Cluster ' + cluster;
+                return {
+                    name: cname, type: 'scatter', data: seriesData[cluster],
+                    symbolSize: 8,
+                    itemStyle: { color: colors[ci % colors.length], opacity: 0.8 },
+                    emphasis: { itemStyle: { opacity: 1, borderWidth: 2, borderColor: '#fff', symbolSize: 14 } }
+                };
+            });
+
+            // trajectory
+            var step = Math.max(1, Math.floor(newZ2d.length / 200));
+            var trajData = [];
+            for (var i = 0; i < newZ2d.length - step; i += step) {
+                trajData.push({ coords: [[newZ2d[i][0]||0, newZ2d[i][1]||0], [newZ2d[i+step][0]||0, newZ2d[i+step][1]||0]] });
+            }
+            if (trajData.length > 0) {
+                series.push({
+                    name: '时序轨迹', type: 'lines', coordinateSystem: 'cartesian2d', data: trajData, polyline: false,
+                    lineStyle: { color: 'rgba(180,180,180,0.35)', width: 0.8, curveness: 0.1 },
+                    effect: { show: trajData.length < 500, period: 6, trailLength: 0.3, symbol: 'arrow', symbolSize: 6 },
+                    z: 0
+                });
+            }
+
+            chart.setOption({
+                toolbox: {
+                    feature: { brush: { type: ['rect', 'polygon', 'clear'] } },
+                    right: 10, top: 0
+                },
+                brush: {},
+                series: series,
+                legend: { data: series.map(function(s){return s.name;}) }
+            });
+
+            chart.off('brushEnd');
+            chart.on('brushEnd', function(params) {
+                if (params.areas && params.areas.length > 0) {
+                    var brushedIndices = [];
+                    var area = params.areas[0];
+                    if (area.coordRange) {
+                        var xRange = area.coordRange[0];
+                        var yRange = area.coordRange[1];
+                        newZ2d.forEach(function(p, i) {
+                            if (p[0] >= xRange[0] && p[0] <= xRange[1] && p[1] >= yRange[0] && p[1] <= yRange[1]) {
+                                brushedIndices.push(i);
+                            }
+                        });
+                    }
+                    highlightBrushedPoints(brushedIndices, _gAllData || {});
+                } else {
+                    highlightBrushedPoints([], _gAllData || {});
+                }
+            });
         }
 
         // 页面加载

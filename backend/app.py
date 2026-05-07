@@ -2,6 +2,13 @@ import os
 import json
 import logging
 import numpy as np
+from sklearn.manifold import TSNE
+from sklearn.decomposition import PCA
+try:
+    import umap
+    HAS_UMAP = True
+except ImportError:
+    HAS_UMAP = False
 
 import pandas as pd
 from flask import Flask, render_template, request, jsonify, send_file
@@ -566,6 +573,183 @@ def get_latent_data():
     except Exception as e:
         logger.error(f"获取潜空间数据失败: {e}", exc_info=True)
         return jsonify({'code': 500, 'msg': f'读取训练结果失败: {str(e)}'})
+
+
+@app.route('/api/reduce-latent', methods=['POST'])
+def reduce_latent():
+    """切换降维方法：UMAP / t-SNE / PCA"""
+    result_path = os.path.join(app.config['TEMP_FOLDER'], 'train_result.json')
+    if not os.path.exists(result_path):
+        return jsonify({'code': 404, 'msg': '暂无训练结果'})
+
+    try:
+        body = get_json()
+        method = body.get('method', 'pca')
+        params = body.get('params', {})
+
+        with open(result_path, 'r', encoding='utf-8') as f:
+            result = json.load(f)
+
+        z_mean_data = result.get('z_2d', [])
+        if not z_mean_data:
+            return jsonify({'code': 400, 'msg': '潜空间数据为空'})
+
+        z_raw = np.array(z_mean_data)
+        latent_dim = result.get('latent_dim', z_raw.shape[1])
+        n_samples = z_raw.shape[0]
+
+        if method == 'umap' and HAS_UMAP:
+            n_neighbors = int(params.get('n_neighbors', min(30, max(5, n_samples // 10))))
+            min_dist = float(params.get('min_dist', 0.1))
+            reducer = umap.UMAP(n_components=2, n_neighbors=n_neighbors,
+                               min_dist=min_dist, random_state=42)
+            z_2d = reducer.fit_transform(z_raw)
+        elif method == 'tsne':
+            perplexity = float(params.get('perplexity', min(30, max(5, n_samples // 5))))
+            reducer = TSNE(n_components=2, perplexity=perplexity, random_state=42)
+            z_2d = reducer.fit_transform(z_raw)
+        else:
+            # PCA / default: use first 2 dims
+            reducer = PCA(n_components=2)
+            z_2d = reducer.fit_transform(z_raw)
+
+        return jsonify({
+            'code': 200,
+            'data': {
+                'method': method,
+                'z_2d': z_2d.tolist(),
+                'explained_variance': float(getattr(reducer, 'explained_variance_ratio_', [0, 0]).sum()) if hasattr(reducer, 'explained_variance_ratio_') else None
+            }
+        })
+    except Exception as e:
+        logger.error(f"降维失败: {e}", exc_info=True)
+        return jsonify({'code': 500, 'msg': str(e)})
+
+
+@app.route('/api/report-html', methods=['GET'])
+def report_html():
+    """生成智能分析报告 HTML"""
+    result_path = os.path.join(app.config['TEMP_FOLDER'], 'train_result.json')
+    if not os.path.exists(result_path):
+        return jsonify({'code': 404, 'msg': '暂无训练结果'})
+
+    try:
+        with open(result_path, 'r', encoding='utf-8') as f:
+            r = json.load(f)
+
+        sil = r.get('silhouette_score', 0)
+        recon = r.get('recon_error_mean', 0)
+        ar = r.get('anomaly_ratio', 0)
+        ttime = r.get('train_time', 0)
+        epochs = r.get('epochs', 0)
+        domain = r.get('domain', 'Unknown')
+        n_seq = r.get('n_sequences', 0)
+        n_feat = r.get('n_features', 0)
+        anom_count = r.get('anomaly_count', 0)
+        loss = r.get('loss_history', [])
+        val_loss = r.get('val_loss_history', [])
+        cluster_names = r.get('cluster_names', {})
+        cluster_profiles = r.get('cluster_profiles', {})
+
+        final_loss = loss[-1] if loss else 0
+        final_val = val_loss[-1] if val_loss else 0
+
+        if sil > 0.5 and recon < 0.5 and ar < 5:
+            grade, color = 'A (优秀)', '#00B42A'
+        elif sil > 0.3 and recon < 1.0 and ar < 15:
+            grade, color = 'B (良好)', '#165DFF'
+        elif sil > 0.15 or recon < 2.0:
+            grade, color = 'C (一般)', '#FF7D00'
+        else:
+            grade, color = 'D (需优化)', '#F53F3F'
+
+        cluster_html = ''
+        for c, name in cluster_names.items():
+            p = cluster_profiles.get(c, {})
+            cluster_html += f'''
+            <tr>
+                <td>{name}</td>
+                <td>{p.get('size', '-')}</td>
+                <td>{p.get('ratio', '-')}%</td>
+                <td>{p.get('anomaly_ratio', '-')}%</td>
+            </tr>'''
+
+        html = f'''<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>LSTM-VAE 智能分析报告 — {domain}</title>
+<style>
+*{{margin:0;padding:0;box-sizing:border-box}}
+body{{font-family:"Microsoft YaHei",sans-serif;background:#f5f6fa;color:#1D2129;padding:40px}}
+.container{{max-width:900px;margin:0 auto}}
+h1{{font-size:24px;margin-bottom:8px}}
+h2{{font-size:18px;color:#4E5969;margin:24px 0 12px;border-bottom:2px solid #165DFF;padding-bottom:8px}}
+.card{{background:white;border-radius:12px;padding:24px;margin-bottom:16px;box-shadow:0 2px 8px rgba(0,0,0,0.06)}}
+.metrics{{display:flex;flex-wrap:wrap;gap:12px}}
+.metric{{flex:1;min-width:140px;text-align:center;padding:16px;background:#f8f9ff;border-radius:8px}}
+.metric .val{{font-size:28px;font-weight:700;color:#165DFF}}
+.metric .lbl{{font-size:12px;color:#86909C;margin-top:4px}}
+table{{width:100%;border-collapse:collapse;margin-top:12px}}
+th,td{{padding:10px 14px;text-align:left;border-bottom:1px solid #E5E6EB}}
+th{{background:#f8f9ff;font-weight:600;font-size:13px}}
+td{{font-size:13px}}
+.grade{{display:inline-block;font-size:36px;font-weight:800;color:{color};margin:8px 0}}
+.footer{{text-align:center;color:#C9CDD4;font-size:12px;margin-top:32px}}
+@media print{{body{{background:white;padding:20px}}}}
+</style>
+</head>
+<body>
+<div class="container">
+<h1>📊 LSTM-VAE 潜空间分析报告</h1>
+<p style="color:#86909C">数据集: {domain} | 生成时间: {time.strftime('%Y-%m-%d %H:%M:%S')}</p>
+
+<div class="card">
+    <h2>综合评级</h2>
+    <div class="grade">{grade}</div>
+    <p style="margin-top:8px;color:#4E5969">训练耗时 {ttime}s，完成 {epochs} 轮 | 最终 Loss: {final_loss:.4f}</p>
+</div>
+
+<div class="card">
+    <h2>核心指标</h2>
+    <div class="metrics">
+        <div class="metric"><div class="val">{sil:.3f}</div><div class="lbl">轮廓系数</div></div>
+        <div class="metric"><div class="val">{recon:.4f}</div><div class="lbl">重构误差 MSE</div></div>
+        <div class="metric"><div class="val">{ar:.1f}%</div><div class="lbl">异常占比</div></div>
+        <div class="metric"><div class="val">{anom_count}</div><div class="lbl">异常样本数</div></div>
+        <div class="metric"><div class="val">{n_seq}</div><div class="lbl">序列样本</div></div>
+        <div class="metric"><div class="val">{n_feat}</div><div class="lbl">特征维度</div></div>
+    </div>
+</div>
+
+<div class="card">
+    <h2>模式簇分析</h2>
+    <table>
+        <thead><tr><th>模式簇</th><th>样本数</th><th>占比</th><th>异常率</th></tr></thead>
+        <tbody>{cluster_html}</tbody>
+    </table>
+</div>
+
+<div class="card">
+    <h2>损失分解</h2>
+    <p>训练损失: {final_loss:.4f} | 验证损失: {final_val:.4f} | 间隙: {abs(final_loss-final_val):.4f}</p>
+    <p style="margin-top:8px;color:#86909C;font-size:13px">
+        模型在 {domain} 数据集上进行了 {epochs} 轮训练。最终损失值反映了特征压缩与重构保真之间的平衡。
+    </p>
+</div>
+
+<div class="footer">
+    <p>本报告由 LSTM-VAE 潜空间可视分析系统自动生成</p>
+    <p>训练参数: latent_dim={r.get('latent_dim','?')}, timesteps={r.get('timesteps','?')}</p>
+</div>
+</div>
+</body>
+</html>'''
+        return html, 200, {'Content-Type': 'text/html; charset=utf-8'}
+
+    except Exception as e:
+        logger.error(f"生成报告失败: {e}", exc_info=True)
+        return jsonify({'code': 500, 'msg': str(e)})
 
 
 @app.route('/api/export-result', methods=['GET'])
