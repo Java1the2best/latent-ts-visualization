@@ -407,9 +407,18 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
     start_time = time.time()
     loss_history = []
     val_loss_history = []
+    recon_loss_history = []
+    kl_loss_history = []
 
     print(f"Start training: epochs={epochs}, batch_size={batch_size}, latent_dim={latent_dim}")
     print(f"KL annealing: target={kl_target}, warmup={kl_warmup_epochs} epochs")
+
+    def compute_loss_components(x_batch, z_mean, z_log_var, x_recon, kl_w):
+        """分解总损失为重构项和KL正则项"""
+        recon = tf.reduce_mean(tf.keras.losses.mean_squared_error(x_batch, x_recon))
+        kl = -0.5 * tf.reduce_mean(1 + z_log_var - tf.square(z_mean) - tf.exp(z_log_var))
+        total = recon + kl_w * kl + tf.add_n(model.losses)
+        return total, recon, kl
 
     @tf.function
     def train_step(x_batch, kl_w):
@@ -420,14 +429,19 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
         gradients = tape.gradient(total_loss, model.trainable_variables)
         gradients = [tf.clip_by_value(g, -gradient_clip, gradient_clip) for g in gradients]
         optimizer.apply_gradients(zip(gradients, model.trainable_variables))
-        return total_loss
+        # 同步计算损失分量（注：含L2正则项，分量之和可能不完全等于total_loss）
+        recon = tf.reduce_mean(tf.keras.losses.mean_squared_error(x_batch, x_recon))
+        kl = -0.5 * tf.reduce_mean(1 + z_log_var - tf.square(z_mean) - tf.exp(z_log_var))
+        return total_loss, recon, kl
 
     @tf.function
     def val_step(x_batch, kl_w):
         x_recon, z_mean, z_log_var = model(x_batch, training=False)
         vae_loss_value = vae_loss(x_batch, x_recon, z_mean, z_log_var, kl_weight=kl_w)
         total_loss = vae_loss_value + sum(model.losses)
-        return total_loss
+        recon = tf.reduce_mean(tf.keras.losses.mean_squared_error(x_batch, x_recon))
+        kl = -0.5 * tf.reduce_mean(1 + z_log_var - tf.square(z_mean) - tf.exp(z_log_var))
+        return total_loss, recon, kl
 
     for epoch in range(epochs):
         # KL退火：线性增长
@@ -442,15 +456,21 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
         if noise_std > 0:
             train_shuffled += np.random.normal(0, noise_std, train_shuffled.shape).astype(np.float32)
         epoch_loss = 0.0
+        epoch_recon = 0.0
+        epoch_kl = 0.0
         batch_count = 0
 
         for i in range(0, len(train_shuffled), batch_size):
             batch = train_shuffled[i:i+batch_size]
-            batch_loss = train_step(batch, kl_w)
+            batch_loss, batch_recon, batch_kl = train_step(batch, kl_w)
             epoch_loss += float(batch_loss)
+            epoch_recon += float(batch_recon)
+            epoch_kl += float(batch_kl)
             batch_count += 1
 
         train_loss = epoch_loss / max(batch_count, 1)
+        train_recon = epoch_recon / max(batch_count, 1)
+        train_kl = epoch_kl / max(batch_count, 1)
 
         # 验证
         if len(val_data) > 0:
@@ -458,7 +478,7 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
             val_count = 0
             for i in range(0, len(val_data), batch_size):
                 batch = val_data[i:i+batch_size]
-                batch_loss = val_step(batch, kl_w)
+                batch_loss, _, _ = val_step(batch, kl_w)
                 val_loss += float(batch_loss)
                 val_count += 1
             val_loss = val_loss / max(val_count, 1)
@@ -467,6 +487,8 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
 
         loss_history.append(round(train_loss, 6))
         val_loss_history.append(round(val_loss, 6))
+        recon_loss_history.append(round(train_recon, 6))
+        kl_loss_history.append(round(train_kl, 6))
 
         # 早停检查
         if val_loss < best_val_loss:
@@ -571,6 +593,47 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
         except Exception as e:
             print(f"Davies-Bouldin 指数计算失败: {e}")
 
+    # ---------- 聚类特征分析（自动命名）----------
+    cluster_names = {}
+    cluster_profiles = {}
+    feature_names = info.get('feature_names', [f'f{i}' for i in range(n_features)])
+    if cluster_centers is not None and n_clusters >= 2:
+        # 将聚类中心解码回原始特征空间，分析每簇的"原型"特征
+        for c in range(n_clusters):
+            mask = cluster_labels == c
+            if np.sum(mask) < 3:
+                cluster_names[str(c)] = f'簇 {c}'
+                continue
+            # 取该簇的重构样本，计算平均特征值
+            cluster_recon = x_recon_np[mask]
+            cluster_mean = np.mean(cluster_recon, axis=(0, 1))  # [n_features]
+            global_mean = np.mean(x_recon_np, axis=(0, 1))
+            # 找出最高和最低的特征
+            deviations = cluster_mean - global_mean
+            top_idx = int(np.argmax(deviations))
+            bot_idx = int(np.argmin(deviations))
+            top_name = feature_names[top_idx] if top_idx < len(feature_names) else f'f{top_idx}'
+            bot_name = feature_names[bot_idx] if bot_idx < len(feature_names) else f'f{bot_idx}'
+            if deviations[top_idx] > 0.5 * np.std(cluster_mean):
+                high_label = f'高{top_name}'
+            else:
+                high_label = f'{top_name}偏高'
+            if deviations[bot_idx] < -0.5 * np.std(cluster_mean):
+                low_label = f'低{bot_name}'
+            else:
+                low_label = f'{bot_name}偏低'
+            cluster_names[str(c)] = f'{high_label}-{low_label} 簇'
+            cluster_profiles[str(c)] = {
+                'size': int(np.sum(mask)),
+                'ratio': round(float(np.sum(mask)) / n_seq_samples * 100, 1),
+                'anomaly_ratio': round(float(np.sum(anomaly_labels[mask])) / max(np.sum(mask), 1) * 100, 1),
+                'top_feature': top_name,
+                'bottom_feature': bot_name
+            }
+        print(f"Cluster names: {cluster_names}")
+    else:
+        cluster_names = {str(c): f'簇 {c}' for c in unique_labels}
+
     # ---------- 降维可视化 ----------
     # 2D降维
     if latent_dim >= 2:
@@ -605,6 +668,8 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
         'domain': info.get('domain', 'Unknown'),
         'loss_history': loss_history,
         'val_loss_history': val_loss_history,
+        'recon_loss_history': recon_loss_history,
+        'kl_loss_history': kl_loss_history,
         'recon_error_mean': recon_error_mean,
         'recon_error_std': recon_error_std,
         'recon_error_list': recon_errors.tolist(),
@@ -617,6 +682,8 @@ def train_lstm_vae(data_path, epochs=20, batch_size=32, latent_dim=8, timesteps=
         'davies_bouldin_score': davies,
         'latent_distance_mean': latent_distance_mean,
         'cluster_labels': cluster_labels.tolist(),
+        'cluster_names': cluster_names,
+        'cluster_profiles': cluster_profiles,
         'z_2d': z_2d.tolist(),
         'z_3d': z_3d.tolist(),
         'feature_importance': feature_importance,
