@@ -1,0 +1,706 @@
+import os
+import json
+import logging
+import numpy as np
+
+import pandas as pd
+from flask import Flask, render_template, request, jsonify, send_file
+from flask_cors import CORS
+from werkzeug.utils import secure_filename
+import sys
+import time
+import threading
+
+# 修复 Windows 终端中文编码问题
+if sys.platform == 'win32':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+
+# 添加模型路径
+sys.path.append(os.path.join(os.path.dirname(__file__), '../model'))
+from train_vae import train_lstm_vae
+from data_loader import TimeMMDDataLoader
+
+# 日志配置
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s [%(levelname)s] %(message)s',
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler(os.path.join(os.path.dirname(__file__), 'server.log'), encoding='utf-8')
+    ]
+)
+logger = logging.getLogger(__name__)
+
+# 初始化 Flask 应用
+app = Flask(__name__,
+            static_folder='../frontend/static',
+            template_folder='../frontend')
+CORS(app)
+
+# 配置
+BASE_DIR = os.path.dirname(__file__)
+UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
+TEMP_FOLDER = os.path.join(BASE_DIR, 'temp')
+DATA_FOLDER = os.path.join(BASE_DIR, 'data')
+TIMEMMD_DATASET_PATH = os.environ.get('TIMEMMD_PATH', os.path.join(BASE_DIR, 'data'))
+ALLOWED_EXTENSIONS = {'csv', 'xlsx', 'xls'}
+MAX_FILE_SIZE = 500 * 1024 * 1024  # 500MB
+
+app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
+app.config['TEMP_FOLDER'] = TEMP_FOLDER
+app.config['DATA_FOLDER'] = DATA_FOLDER
+app.config['MAX_CONTENT_LENGTH'] = MAX_FILE_SIZE
+
+# 创建文件夹
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+os.makedirs(TEMP_FOLDER, exist_ok=True)
+os.makedirs(DATA_FOLDER, exist_ok=True)
+
+# 初始化数据加载器 (传入本地数据集路径)
+_data_loader_lock = threading.Lock()
+data_loader = TimeMMDDataLoader(DATA_FOLDER, timemmd_path=TIMEMMD_DATASET_PATH)
+
+# 本地 Time-MMD 数据集领域映射
+TIMEMMD_DOMAINS = {
+    'Agriculture': ['agriculture', 'crop', 'farm'],
+    'Climate': ['climate', 'weather', 'temperature'],
+    'Energy': ['energy', 'power', 'electricity'],
+    'Finance': ['finance', 'stock', 'market'],
+    'Health': ['health', 'medical', 'disease'],
+    'Traffic': ['traffic', 'transport', 'vehicle'],
+    'Economic': ['economic', 'gdp', 'inflation'],
+    'Retail': ['retail', 'sales', 'commerce'],
+    'WebTraffic': ['web', 'internet', 'online']
+}
+
+# 训练参数合法范围
+PARAM_RANGES = {
+    'epochs': (5, 200),
+    'batch_size': (8, 256),
+    'latent_dim': (2, 64),
+    'timesteps': (10, 500)
+}
+
+# -------------------------- 辅助函数 --------------------------
+
+def get_json(default=None):
+    """安全获取 request.json，避免 NoneType 崩溃"""
+    if default is None:
+        default = {}
+    if request.is_json and request.json is not None:
+        return request.json
+    logger.warning("Request is not JSON or body is empty")
+    return default
+
+
+def allowed_file(filename):
+    """检查文件格式"""
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def safe_path_join(base_dir, filename):
+    """安全拼接路径，防止路径穿越攻击"""
+    safe_name = secure_filename(filename)
+    if not safe_name:
+        raise ValueError("非法的文件名")
+    full_path = os.path.normpath(os.path.join(base_dir, safe_name))
+    # 确保结果路径在 base_dir 之内
+    if not full_path.startswith(os.path.normpath(base_dir)):
+        raise ValueError("路径穿越攻击被拦截")
+    return full_path
+
+
+def get_domain_info(domain_key):
+    """获取领域信息"""
+    domains = data_loader.DOMAINS
+    if domain_key in domains:
+        return {
+            'key': domain_key,
+            **domains[domain_key]
+        }
+    return None
+
+
+def validate_train_params(params):
+    """校验训练参数，返回 (cleaned_params, error_msg)"""
+    cleaned = {}
+    for key, (lo, hi) in PARAM_RANGES.items():
+        try:
+            val = int(params.get(key, lo))
+        except (TypeError, ValueError):
+            return None, f"参数 '{key}' 必须是整数"
+        if val < lo or val > hi:
+            return None, f"参数 '{key}' 超出范围 [{lo}, {hi}]，当前值: {val}"
+        cleaned[key] = val
+    return cleaned, None
+
+
+# -------------------------- 路由 --------------------------
+
+@app.route('/')
+def index():
+    """首页"""
+    files = [f for f in os.listdir(UPLOAD_FOLDER) if allowed_file(f)]
+    return render_template('index.html', data_count=len(files))
+
+
+@app.route('/data-manage')
+def data_manage():
+    """数据管理页"""
+    files = [f for f in os.listdir(UPLOAD_FOLDER) if allowed_file(f)]
+    return render_template('data_manage.html', files=files)
+
+
+@app.route('/model-train')
+def model_train():
+    """模型训练页"""
+    files = [f for f in os.listdir(UPLOAD_FOLDER) if allowed_file(f)]
+    return render_template('model_train.html', files=files)
+
+
+@app.route('/visualization')
+def visualization():
+    """可视化分析页"""
+    return render_template('visualization.html')
+
+
+# -------------------------- API 接口 --------------------------
+
+@app.route('/api/health', methods=['GET'])
+def health_check():
+    """系统健康检查"""
+    try:
+        files = [f for f in os.listdir(UPLOAD_FOLDER) if allowed_file(f)]
+        result_path = os.path.join(app.config['TEMP_FOLDER'], 'train_result.json')
+        has_model = os.path.exists(result_path)
+
+        return jsonify({
+            'code': 200,
+            'status': 'running',
+            'data': {
+                'uploaded_files': len(files),
+                'available_domains': len(data_loader.get_available_domains()),
+                'local_domains': len(data_loader.local_domains),
+                'has_trained_model': has_model,
+                'timestamp': time.strftime('%Y-%m-%d %H:%M:%S')
+            }
+        })
+    except Exception as e:
+        logger.error(f"健康检查失败: {e}")
+        return jsonify({'code': 500, 'status': 'error', 'msg': str(e)})
+
+
+@app.route('/api/domains', methods=['GET'])
+def get_domains():
+    """获取所有可用的 Time-MMD 领域"""
+    try:
+        with _data_loader_lock:
+            domains = data_loader.get_available_domains()
+        return jsonify({
+            'code': 200,
+            'data': domains
+        })
+    except Exception as e:
+        logger.error(f"获取领域列表失败: {e}")
+        return jsonify({'code': 500, 'msg': f'获取领域列表失败: {str(e)}'})
+
+
+@app.route('/api/download-domain', methods=['POST'])
+def download_domain():
+    """加载/生成指定领域的 Time-MMD 数据 (优先本地数据集)"""
+    try:
+        body = get_json()
+        if not body:
+            return jsonify({'code': 400, 'msg': '请求体不能为空，请发送 JSON 数据'})
+
+        domain = body.get('domain', 'Agriculture')
+        force = body.get('force', False)
+
+        if not isinstance(domain, str) or domain not in data_loader.DOMAINS:
+            return jsonify({'code': 400, 'msg': f'未知领域: {domain}'})
+
+        # 加载数据 (优先本地 Time-MMD 数据集)，加锁保护
+        with _data_loader_lock:
+            filepath = data_loader.download_domain_data(domain, force_download=force)
+
+        filename = os.path.basename(filepath)
+
+        # 复制到上传文件夹
+        import shutil
+        dest_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        shutil.copy2(filepath, dest_path)
+
+        # 检查是否来自本地数据集
+        with _data_loader_lock:
+            is_local = domain in data_loader.local_domains
+
+        source_type = "本地数据集" if is_local else "模拟数据"
+
+        logger.info(f"领域 {domain} 数据加载成功 (来源: {source_type})")
+
+        return jsonify({
+            'code': 200,
+            'msg': f'{data_loader.DOMAINS[domain]["name"]} 数据加载成功 ({source_type})',
+            'filename': filename,
+            'domain': domain,
+            'filepath': dest_path,
+            'source': source_type,
+            'is_local': is_local
+        })
+    except Exception as e:
+        logger.error(f"数据加载失败: {e}", exc_info=True)
+        return jsonify({'code': 500, 'msg': f'数据加载失败: {str(e)}'})
+
+
+@app.route('/api/domain-data/<domain>', methods=['GET'])
+def get_domain_data(domain):
+    """获取指定领域的数据预览"""
+    try:
+        include_text = request.args.get('include_text', 'false').lower() == 'true'
+
+        if domain not in data_loader.DOMAINS:
+            return jsonify({'code': 400, 'msg': f'未知领域: {domain}'})
+
+        # 确保数据已下载，加锁
+        with _data_loader_lock:
+            data = data_loader.load_domain_data(domain, include_text=include_text)
+
+        if include_text:
+            df, text_data = data
+        else:
+            df = data
+            text_data = {}
+
+        # 获取数值列
+        numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+
+        # 准备响应数据
+        preview_data = df.head(100).to_dict('records')
+
+        # 统计信息
+        stats = {
+            'total_samples': len(df),
+            'numeric_features': len(numeric_cols),
+            'date_range': {
+                'start': str(df['start_date'].iloc[0]) if 'start_date' in df.columns and len(df) > 0 else None,
+                'end': str(df['end_date'].iloc[-1]) if 'end_date' in df.columns and len(df) > 0 else None
+            },
+            'anomaly_count': int(df['is_anomaly'].sum()) if 'is_anomaly' in df.columns else 0,
+            'anomaly_ratio': float(df['is_anomaly'].mean() * 100) if 'is_anomaly' in df.columns else 0
+        }
+
+        response = {
+            'code': 200,
+            'data': {
+                'domain': domain,
+                'domain_info': data_loader.DOMAINS[domain],
+                'preview': preview_data,
+                'columns': df.columns.tolist(),
+                'numeric_columns': numeric_cols,
+                'statistics': stats,
+                'is_local': domain in data_loader.local_domains
+            }
+        }
+
+        if include_text and text_data:
+            response['data']['text_data'] = {
+                'report_count': len(text_data.get('report', [])),
+                'search_count': len(text_data.get('search', []))
+            }
+
+        return jsonify(response)
+
+    except Exception as e:
+        logger.error(f"获取数据失败: {e}", exc_info=True)
+        return jsonify({'code': 500, 'msg': f'获取数据失败: {str(e)}'})
+
+
+@app.route('/api/compare-domains', methods=['POST'])
+def compare_domains():
+    """比较多个领域的数据特征"""
+    try:
+        body = get_json()
+        if not body:
+            return jsonify({'code': 400, 'msg': '请求体不能为空'})
+
+        domains = body.get('domains', [])
+        if not domains or not isinstance(domains, list):
+            return jsonify({'code': 400, 'msg': '请选择至少一个领域'})
+
+        with _data_loader_lock:
+            results = data_loader.compare_domains(domains)
+
+        return jsonify({
+            'code': 200,
+            'data': results
+        })
+    except Exception as e:
+        logger.error(f"比较失败: {e}")
+        return jsonify({'code': 500, 'msg': f'比较失败: {str(e)}'})
+
+
+@app.route('/api/upload-data', methods=['POST'])
+def upload_data():
+    """上传数据文件 (支持任意 CSV/Excel 格式，自动适配)"""
+    if 'file' not in request.files:
+        return jsonify({'code': 400, 'msg': '未选择文件'})
+
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({'code': 400, 'msg': '文件名为空'})
+
+    if file and allowed_file(file.filename):
+        filename = secure_filename(file.filename)
+        file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+        file.save(file_path)
+
+        # 尝试加载并验证数据 (自动适配格式)
+        try:
+            data, info = data_loader.load_timemmd_data(file_path)
+            logger.info(f"文件上传成功: {filename}, 样本数: {info.get('n_samples', 0)}")
+            return jsonify({
+                'code': 200,
+                'msg': '上传成功',
+                'filename': filename,
+                'info': info
+            })
+        except Exception as e:
+            logger.warning(f"文件解析问题: {filename}, error: {e}")
+            return jsonify({
+                'code': 200,
+                'msg': '文件上传成功，但解析时出现问题',
+                'filename': filename,
+                'warning': str(e)
+            })
+
+    return jsonify({'code': 400, 'msg': f'不支持的文件格式，仅支持: {", ".join(ALLOWED_EXTENSIONS)}'})
+
+
+@app.route('/api/delete-data', methods=['POST'])
+def delete_data():
+    """删除数据文件"""
+    try:
+        body = get_json()
+        if not body:
+            return jsonify({'code': 400, 'msg': '请求体不能为空'})
+
+        filename = body.get('filename', '')
+        if not filename or not isinstance(filename, str):
+            return jsonify({'code': 400, 'msg': '文件名不能为空'})
+
+        # 使用安全路径拼接防止路径穿越
+        file_path = safe_path_join(app.config['UPLOAD_FOLDER'], filename)
+
+        if os.path.exists(file_path):
+            os.remove(file_path)
+            logger.info(f"文件删除成功: {filename}")
+            return jsonify({'code': 200, 'msg': '删除成功'})
+
+        return jsonify({'code': 404, 'msg': '文件不存在'})
+    except ValueError as e:
+        return jsonify({'code': 400, 'msg': str(e)})
+    except Exception as e:
+        logger.error(f"删除文件失败: {e}")
+        return jsonify({'code': 500, 'msg': f'删除失败: {str(e)}'})
+
+
+@app.route('/api/preview-data', methods=['GET'])
+def preview_data():
+    """获取数据预览"""
+    filename = request.args.get('filename', '')
+    if not filename:
+        return jsonify({'code': 400, 'msg': '文件名不能为空'})
+
+    try:
+        file_path = safe_path_join(app.config['UPLOAD_FOLDER'], filename)
+    except ValueError as e:
+        return jsonify({'code': 400, 'msg': str(e)})
+
+    if not os.path.exists(file_path):
+        return jsonify({'code': 404, 'msg': '文件不存在'})
+
+    try:
+        # 读取数据
+        data, info = data_loader.load_timemmd_data(file_path)
+
+        # 读取原始 DataFrame 用于预览
+        if filename.endswith('.csv'):
+            df = pd.read_csv(file_path)
+        else:
+            df = pd.read_excel(file_path)
+
+        # 获取数据信息
+        response_data = {
+            'rows': len(df),
+            'cols': len(df.columns),
+            'columns': df.columns.tolist(),
+            'dtypes': {str(col): str(dtype) for col, dtype in df.dtypes.items()},
+            'head': df.head(10).to_dict('records'),
+            'describe': df.describe().to_dict(),
+            'domain': info.get('domain', 'Unknown'),
+            'date_range': info.get('date_range', {})
+        }
+
+        return jsonify({'code': 200, 'data': response_data})
+    except Exception as e:
+        logger.error(f"预览失败: {e}", exc_info=True)
+        return jsonify({'code': 500, 'msg': f'预览失败: {str(e)}'})
+
+
+@app.route('/api/train-model', methods=['POST'])
+def train_model():
+    """训练模型"""
+    try:
+        body = get_json()
+        if not body:
+            return jsonify({'code': 400, 'msg': '请求体不能为空'})
+
+        # 校验文件名
+        filename = body.get('filename', '')
+        if not filename or not isinstance(filename, str):
+            return jsonify({'code': 400, 'msg': '数据集文件名不能为空'})
+
+        try:
+            file_path = safe_path_join(app.config['UPLOAD_FOLDER'], filename)
+        except ValueError as e:
+            return jsonify({'code': 400, 'msg': str(e)})
+
+        if not os.path.exists(file_path):
+            return jsonify({'code': 404, 'msg': f'数据文件不存在: {filename}'})
+
+        # 校验训练参数
+        cleaned_params, err_msg = validate_train_params(body)
+        if err_msg:
+            return jsonify({'code': 400, 'msg': f'参数校验失败: {err_msg}'})
+
+        epochs = cleaned_params['epochs']
+        batch_size = cleaned_params['batch_size']
+        latent_dim = cleaned_params['latent_dim']
+        timesteps = cleaned_params['timesteps']
+
+        logger.info(f"开始训练: file={filename}, epochs={epochs}, "
+                    f"batch={batch_size}, latent={latent_dim}, timesteps={timesteps}")
+
+        # 训练
+        result = train_lstm_vae(
+            file_path,
+            epochs=epochs,
+            batch_size=batch_size,
+            latent_dim=latent_dim,
+            timesteps=timesteps
+        )
+
+        # 保存结果到临时文件
+        result_path = os.path.join(app.config['TEMP_FOLDER'], 'train_result.json')
+        with open(result_path, 'w', encoding='utf-8') as f:
+            json.dump(result, f, ensure_ascii=False)
+
+        logger.info(f"训练完成: 耗时={result.get('train_time', 0)}s, "
+                    f"异常数={result.get('anomaly_count', 0)}, "
+                    f"轮廓系数={result.get('silhouette_score', -1)}")
+
+        return jsonify({'code': 200, 'msg': '训练完成', 'data': result})
+
+    except ValueError as e:
+        return jsonify({'code': 400, 'msg': str(e)})
+    except Exception as e:
+        logger.error(f"训练失败: {e}", exc_info=True)
+        return jsonify({'code': 500, 'msg': f'训练失败: {str(e)}'})
+
+
+@app.route('/api/get-latent-data', methods=['GET'])
+def get_latent_data():
+    """获取潜空间数据（可视化）"""
+    result_path = os.path.join(app.config['TEMP_FOLDER'], 'train_result.json')
+    if not os.path.exists(result_path):
+        return jsonify({'code': 404, 'msg': '暂无训练结果，请先完成模型训练'})
+
+    try:
+        with open(result_path, 'r', encoding='utf-8') as f:
+            result = json.load(f)
+
+        # 整理统计指标
+        stats = {
+            'recon_error_mean': result.get('recon_error_mean', 0),
+            'recon_error_std': result.get('recon_error_std', 0),
+            'anomaly_count': result.get('anomaly_count', 0),
+            'anomaly_ratio': result.get('anomaly_ratio', 0),
+            'silhouette_score': result.get('silhouette_score', 0),
+            'calinski_score': result.get('calinski_score', 0),
+            'davies_bouldin_score': result.get('davies_bouldin_score', 0),
+            'latent_distance_mean': result.get('latent_distance_mean', 0),
+            'train_time': result.get('train_time', 0),
+            'epochs': result.get('epochs', 0),
+            'n_samples': result.get('n_samples', 0),
+            'n_features': result.get('n_features', 0),
+            'n_sequences': result.get('n_sequences', 0),
+            'domain': result.get('domain', 'Unknown'),
+            'latent_dim': result.get('latent_dim', 0)
+        }
+
+        return jsonify({
+            'code': 200,
+            'data': {
+                'stats': stats,
+                'z_2d': result.get('z_2d', []),
+                'z_3d': result.get('z_3d', []),
+                'anomaly_score': result.get('anomaly_score_list', []),
+                'cluster_labels': result.get('cluster_labels', []),
+                'loss_history': result.get('loss_history', []),
+                'val_loss_history': result.get('val_loss_history', []),
+                'feature_importance': result.get('feature_importance', {}),
+                'recon_error_list': result.get('recon_error_list', []),
+                'anomaly_threshold': result.get('anomaly_threshold', 0.5),
+                'early_stopped': result.get('early_stopped', False),
+                'domain': result.get('domain', 'Unknown'),
+                'anomaly_score_list': result.get('anomaly_score_list', [])
+            }
+        })
+    except Exception as e:
+        logger.error(f"获取潜空间数据失败: {e}", exc_info=True)
+        return jsonify({'code': 500, 'msg': f'读取训练结果失败: {str(e)}'})
+
+
+@app.route('/api/export-result', methods=['GET'])
+def export_result():
+    """导出分析结果"""
+    result_path = os.path.join(app.config['TEMP_FOLDER'], 'train_result.json')
+    if not os.path.exists(result_path):
+        return jsonify({'code': 404, 'msg': '暂无训练结果'})
+
+    try:
+        # 读取结果并生成 CSV
+        with open(result_path, 'r', encoding='utf-8') as f:
+            result = json.load(f)
+
+        recon_errors = result.get('recon_error_list', [])
+        anomaly_scores = result.get('anomaly_score_list', [])
+        cluster_labels = result.get('cluster_labels', [])
+        z_2d = result.get('z_2d', [])
+        threshold = result.get('anomaly_threshold', 0.5)
+
+        export_data = pd.DataFrame({
+            'recon_error': recon_errors if recon_errors else [],
+            'anomaly_score': anomaly_scores if anomaly_scores else [],
+            'cluster_label': cluster_labels if cluster_labels else [],
+            'is_anomaly': [1 if s > threshold else 0 for s in anomaly_scores] if anomaly_scores else [],
+            'latent_dim_1': [z[0] if len(z) > 0 else 0 for z in z_2d] if z_2d else [],
+            'latent_dim_2': [z[1] if len(z) > 1 else 0 for z in z_2d] if z_2d else []
+        })
+
+        export_path = os.path.join(app.config['TEMP_FOLDER'], 'analysis_result.csv')
+        export_data.to_csv(export_path, index=False, encoding='utf-8-sig')
+
+        return send_file(export_path, as_attachment=True, download_name='lstm_vae_analysis.csv')
+    except Exception as e:
+        logger.error(f"导出失败: {e}", exc_info=True)
+        return jsonify({'code': 500, 'msg': f'导出失败: {str(e)}'})
+
+
+@app.route('/api/files', methods=['GET'])
+def get_files():
+    """获取已上传的文件列表"""
+    try:
+        files = [f for f in os.listdir(UPLOAD_FOLDER) if allowed_file(f)]
+        return jsonify({'code': 200, 'data': {'files': files}})
+    except Exception as e:
+        logger.error(f"获取文件列表失败: {e}")
+        return jsonify({'code': 500, 'msg': str(e)})
+
+
+@app.route('/api/system-status', methods=['GET'])
+def system_status():
+    """获取系统状态"""
+    try:
+        files = [f for f in os.listdir(UPLOAD_FOLDER) if allowed_file(f)]
+
+        with _data_loader_lock:
+            domains = data_loader.get_available_domains()
+
+        downloaded_domains = [d for d in domains if d.get('downloaded', False)]
+        local_domains = [d for d in domains if d.get('local_available', False)]
+
+        # 检查是否有训练结果
+        result_path = os.path.join(app.config['TEMP_FOLDER'], 'train_result.json')
+        has_result = os.path.exists(result_path)
+
+        status = {
+            'uploaded_files': len(files),
+            'available_domains': len(domains),
+            'downloaded_domains': len(downloaded_domains),
+            'local_domains': len(local_domains),
+            'timemmd_path': TIMEMMD_DATASET_PATH,
+            'has_train_result': has_result
+        }
+
+        if has_result:
+            with open(result_path, 'r', encoding='utf-8') as f:
+                result = json.load(f)
+            status['last_train'] = {
+                'domain': result.get('domain', 'Unknown'),
+                'train_time': result.get('train_time', 0),
+                'anomaly_count': result.get('anomaly_count', 0),
+                'silhouette_score': result.get('silhouette_score', 0)
+            }
+
+        return jsonify({'code': 200, 'data': status})
+    except Exception as e:
+        logger.error(f"获取系统状态失败: {e}")
+        return jsonify({'code': 500, 'msg': str(e)})
+
+
+# -------------------------- 错误处理 --------------------------
+
+@app.errorhandler(400)
+def bad_request(e):
+    return jsonify({'code': 400, 'msg': '请求参数错误'}), 400
+
+
+@app.errorhandler(404)
+def not_found(e):
+    return jsonify({'code': 404, 'msg': '接口不存在'}), 404
+
+
+@app.errorhandler(405)
+def method_not_allowed(e):
+    return jsonify({'code': 405, 'msg': '不支持的请求方法'}), 405
+
+
+@app.errorhandler(413)
+def entity_too_large(e):
+    return jsonify({'code': 413, 'msg': f'文件大小超过限制 ({MAX_FILE_SIZE // (1024*1024)}MB)'}), 413
+
+
+@app.errorhandler(500)
+def server_error(e):
+    logger.error(f"服务器内部错误: {e}")
+    return jsonify({'code': 500, 'msg': '服务器内部错误，请查看日志'}), 500
+
+
+# 全局异常捕获
+@app.before_request
+def log_request():
+    """记录所有请求"""
+    logger.debug(f"{request.method} {request.path} from {request.remote_addr}")
+
+
+# 主函数
+if __name__ == '__main__':
+    print("=" * 60)
+    print("时序生成数据的潜空间可视分析软件")
+    print("LSTM-VAE Latent Space Visualization for Time Series")
+    print("=" * 60)
+    print(f"Data Folder:     {os.path.abspath(DATA_FOLDER)}")
+    print(f"Upload Folder:   {os.path.abspath(UPLOAD_FOLDER)}")
+    print(f"Temp Folder:     {os.path.abspath(TEMP_FOLDER)}")
+    print(f"Time-MMD Path:   {TIMEMMD_DATASET_PATH}")
+    with _data_loader_lock:
+        print(f"Local Domains:   {list(data_loader.local_domains.keys())}")
+    print("=" * 60)
+    print(f"Server starting at http://0.0.0.0:5000")
+    print(f"Health check:    http://localhost:5000/api/health")
+    print("=" * 60)
+    app.run(debug=True, host='0.0.0.0', port=5000, threaded=True)

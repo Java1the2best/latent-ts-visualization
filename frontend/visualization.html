@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>可视化分析 - 时序生成数据的潜空间可视分析</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- 引入可视化库 -->
+    <script src="/static/lib/echarts.min.js"></script>
+    <style>
+        /* === 分析行：图表 70% + 诊断面板 30% === */
+        .analysis-row {
+            display: flex;
+            gap: 0;
+            margin-top: 16px;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: var(--shadow-sm);
+            background: white;
+        }
+        .analysis-row .chart-box {
+            width: 70%;
+            padding: 20px;
+            background: white;
+        }
+        .analysis-row .chart-box h3 {
+            font-size: 16px;
+            margin-bottom: 16px;
+            color: var(--gray-600);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .analysis-row .analysis-panel {
+            width: 30%;
+            padding: 24px 20px;
+            background: linear-gradient(180deg, #f8f9ff 0%, #f0f2ff 100%);
+            border-left: 4px solid #165DFF;
+            display: flex;
+            flex-direction: column;
+        }
+        .analysis-panel .panel-icon {
+            font-size: 28px;
+            margin-bottom: 12px;
+        }
+        .analysis-panel h4 {
+            font-size: 15px;
+            font-weight: 700;
+            color: var(--gray-600);
+            margin-bottom: 12px;
+            line-height: 1.4;
+        }
+        .analysis-panel .desc-content {
+            font-size: 13px;
+            color: var(--gray-500);
+            line-height: 1.7;
+            flex: 1;
+        }
+        .analysis-panel .metric-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            margin-top: 12px;
+        }
+        .metric-badge.excellent { background: #E8FFEA; color: #00B42A; }
+        .metric-badge.good { background: #E8F3FF; color: #165DFF; }
+        .metric-badge.warning { background: #FFF7E8; color: #FF7D00; }
+        .metric-badge.poor { background: #FFE8E8; color: #F53F3F; }
+
+        /* 各诊断面板的独立配色 */
+        #lossPanel { border-left-color: #165DFF; background: linear-gradient(180deg, #f8f9ff 0%, #eef1ff 100%); }
+        #latentPanel { border-left-color: #722ED1; background: linear-gradient(180deg, #fbf8ff 0%, #f3eeff 100%); }
+        #anomalyPanel { border-left-color: #FF7D00; background: linear-gradient(180deg, #fffbf5 0%, #fff7eb 100%); }
+        #reconPanel { border-left-color: #00B42A; background: linear-gradient(180deg, #f8fff8 0%, #eeffee 100%); }
+
+        /* 响应式：小屏时诊断面板堆到下面 */
+        @media (max-width: 900px) {
+            .analysis-row {
+                flex-direction: column;
+            }
+            .analysis-row .chart-box,
+            .analysis-row .analysis-panel {
+                width: 100%;
+            }
+            .analysis-row .analysis-panel {
+                border-left: none;
+                border-top: 4px solid #165DFF;
+            }
+            #lossPanel { border-top-color: #165DFF; border-left: none; }
+            #latentPanel { border-top-color: #722ED1; border-left: none; }
+            #anomalyPanel { border-top-color: #FF7D00; border-left: none; }
+            #reconPanel { border-top-color: #00B42A; border-left: none; }
+        }
+
+        /* 独立卡片（特征重要性、指标仪表盘）保留原样 */
+        .viz-card {
+            background: white;
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: var(--shadow-sm);
+            margin-top: 16px;
+        }
+        .viz-card h3 {
+            font-size: 16px;
+            margin-bottom: 16px;
+            color: var(--gray-600);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .viz-container {
+            width: 100%;
+            height: 350px;
+        }
+        .metric-highlight {
+            background: linear-gradient(90deg, #165DFF 0%, #0FC6C2 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            font-weight: 700;
+        }
+        .anomaly-highlight {
+            background: linear-gradient(90deg, #FF7D00 0%, #F53F3F 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            font-weight: 700;
+        }
+        .cluster-legend {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-top: 12px;
+            justify-content: center;
+        }
+        .cluster-item {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+        }
+        .cluster-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+        }
+        .feature-bar {
+            display: flex;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        .feature-name {
+            width: 100px;
+            font-size: 12px;
+            color: var(--gray-500);
+        }
+        .feature-progress {
+            flex: 1;
+            height: 20px;
+            background: var(--gray-100);
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        .feature-fill {
+            height: 100%;
+            border-radius: 10px;
+            transition: width 0.5s ease;
+        }
+        .feature-value {
+            width: 60px;
+            text-align: right;
+            font-size: 12px;
+            color: var(--gray-500);
+        }
+    </style>
+</head>
+<body>
+    <!-- 导航栏 -->
+    <div class="navbar">
+        <div class="logo"><i class="fas fa-project-diagram"></i> 时序生成数据的潜空间可视分析软件</div>
+        <div class="nav-links">
+            <a href="/"><i class="fas fa-home"></i> 首页</a>
+            <a href="/data-manage"><i class="fas fa-database"></i> 数据管理</a>
+            <a href="/model-train"><i class="fas fa-cogs"></i> 模型训练</a>
+            <a href="/visualization" class="active"><i class="fas fa-chart-line"></i> 可视化分析</a>
+        </div>
+    </div>
+
+    <!-- 主容器 -->
+    <div class="container">
+        <!-- 核心指标仪表盘 -->
+        <div class="card">
+            <h2><i class="fas fa-chart-pie"></i> 核心评价指标</h2>
+            <div class="dashboard">
+                <div class="metric-card primary">
+                    <h3>平均重构误差（MSE）</h3>
+                    <div class="value" id="reconErrorMean">-</div>
+                    <div class="label">越低，模型拟合效果越好</div>
+                </div>
+                <div class="metric-card primary">
+                    <h3>重构误差标准差</h3>
+                    <div class="value" id="reconErrorStd">-</div>
+                    <div class="label">越小，误差分布越集中</div>
+                </div>
+                <div class="metric-card danger">
+                    <h3>异常样本数</h3>
+                    <div class="value" id="anomalyCount">-</div>
+                    <div class="label">基于异常分数阈值判定</div>
+                </div>
+                <div class="metric-card danger">
+                    <h3>异常样本占比</h3>
+                    <div class="value" id="anomalyRatio">-</div>
+                    <div class="label">异常样本数/总样本数（%）</div>
+                </div>
+                <div class="metric-card info">
+                    <h3>聚类轮廓系数</h3>
+                    <div class="value" id="silhouetteScore">-</div>
+                    <div class="label">-1~1，越接近1聚类效果越好</div>
+                </div>
+                <div class="metric-card info">
+                    <h3>平均潜空间距离</h3>
+                    <div class="value" id="latentDistance">-</div>
+                    <div class="label">样本到聚类中心的平均距离</div>
+                </div>
+                <div class="metric-card warning">
+                    <h3>训练耗时</h3>
+                    <div class="value" id="trainTime">-</div>
+                    <div class="label">模型训练总耗时（秒）</div>
+                </div>
+                <div class="metric-card success">
+                    <h3>训练轮数</h3>
+                    <div class="value" id="trainEpochs">-</div>
+                    <div class="label">实际完成的训练轮数</div>
+                </div>
+            </div>
+            <div style="margin-top: 16px; text-align: right;">
+                <a href="/api/export-result" class="btn btn-outline">
+                    <i class="fas fa-download"></i> 导出分析结果（CSV）
+                </a>
+            </div>
+        </div>
+
+        <!-- 训练损失曲线 + 诊断 -->
+        <div class="analysis-row">
+            <div class="chart-box">
+                <h3><i class="fas fa-chart-line" style="color: #165DFF;"></i> 训练损失曲线</h3>
+                <div id="lossCurve" class="viz-container"></div>
+            </div>
+            <div class="analysis-panel" id="lossPanel">
+                <div class="panel-icon">📉</div>
+                <h4>训练诊断</h4>
+                <div class="desc-content" id="lossDesc">等待训练完成…</div>
+                <div id="lossBadge"></div>
+            </div>
+        </div>
+
+        <!-- 潜空间2D散点图 + 诊断 -->
+        <div class="analysis-row">
+            <div class="chart-box">
+                <h3><i class="fas fa-braille" style="color: #722ED1;"></i> 潜空间2D散点图</h3>
+                <div id="latentSpace2D" class="viz-container"></div>
+            </div>
+            <div class="analysis-panel" id="latentPanel">
+                <div class="panel-icon">🎯</div>
+                <h4>聚类诊断</h4>
+                <div class="desc-content" id="latentDesc">等待训练完成…</div>
+                <div id="latentBadge"></div>
+            </div>
+        </div>
+
+        <!-- 异常分数分布 + 诊断 -->
+        <div class="analysis-row">
+            <div class="chart-box">
+                <h3><i class="fas fa-exclamation-triangle" style="color: #FF7D00;"></i> 异常分数分布</h3>
+                <div id="anomalyScoreDist" class="viz-container"></div>
+            </div>
+            <div class="analysis-panel" id="anomalyPanel">
+                <div class="panel-icon">🔍</div>
+                <h4>异常诊断</h4>
+                <div class="desc-content" id="anomalyDesc">等待训练完成…</div>
+                <div id="anomalyBadge"></div>
+            </div>
+        </div>
+
+        <!-- 重构误差分布 + 诊断 -->
+        <div class="analysis-row">
+            <div class="chart-box">
+                <h3><i class="fas fa-chart-bar" style="color: #00B42A;"></i> 重构误差分布</h3>
+                <div id="reconErrorDist" class="viz-container"></div>
+            </div>
+            <div class="analysis-panel" id="reconPanel">
+                <div class="panel-icon">📊</div>
+                <h4>重构诊断</h4>
+                <div class="desc-content" id="reconDesc">等待训练完成…</div>
+                <div id="reconBadge"></div>
+            </div>
+        </div>
+
+        <!-- 特征重要性 -->
+        <div class="viz-card">
+            <h3><i class="fas fa-sort-amount-down" style="color: #F53F3F;"></i> 特征重要性</h3>
+            <div id="featureImportance" style="padding: 20px;"></div>
+        </div>
+    </div>
+
+    <!-- 脚本 -->
+    <script src="/static/lib/jquery.min.js"></script>
+    <script src="/static/js/common.js"></script>
+    <script>
+        // 图表实例
+        let charts = {};
+        
+        // 颜色配置
+        const colors = ['#165DFF', '#0FC6C2', '#FF7D00', '#F53F3F', '#00B42A', '#722ED1', '#EB2F96', '#13C2C2'];
+        
+        // 通用容错函数
+        function getValidData(dataList, defaultValue) {
+            if (!Array.isArray(dataList) || dataList.length === 0) {
+                return defaultValue || [0];
+            }
+            return dataList.filter(x => !isNaN(x) && isFinite(x));
+        }
+
+        // 加载并渲染所有图表
+        function loadAllCharts() {
+            $.get('/api/get-latent-data', function(res) {
+                if (res.code !== 200) {
+                    alert('暂无训练结果，请先完成模型训练！');
+                    window.location.href = '/model-train';
+                    return;
+                }
+
+                const data = res.data;
+                const stats = data.stats || {};
+
+                // 更新指标显示
+                $('#reconErrorMean').text(stats.recon_error_mean !== undefined ? stats.recon_error_mean.toFixed(4) : '-');
+                $('#reconErrorStd').text(stats.recon_error_std !== undefined ? stats.recon_error_std.toFixed(4) : '-');
+                $('#anomalyCount').text(stats.anomaly_count !== undefined ? stats.anomaly_count : '-');
+                $('#anomalyRatio').text(stats.anomaly_ratio !== undefined ? stats.anomaly_ratio + '%' : '-');
+                $('#silhouetteScore').text(stats.silhouette_score !== undefined ? stats.silhouette_score.toFixed(4) : '-');
+                $('#latentDistance').text(stats.latent_distance_mean !== undefined ? stats.latent_distance_mean.toFixed(4) : '-');
+                $('#trainTime').text(stats.train_time !== undefined ? stats.train_time + 's' : '-');
+                $('#trainEpochs').text(stats.epochs !== undefined ? stats.epochs : '-');
+
+                // 1. 训练损失曲线
+                renderLossCurve(data);
+                
+                // 2. 潜空间2D散点图
+                renderLatentSpace2D(data);
+                
+                // 3. 异常分数分布
+                renderAnomalyScoreDist(data);
+                
+                // 4. 重构误差分布
+                renderReconErrorDist(data);
+                
+                // 5. 特征重要性
+                renderFeatureImportance(data);
+
+                // 6. 智能诊断文本
+                generateAllDiagnostics(data, stats);
+
+            }).fail(function(err) {
+                console.error('获取数据失败：', err);
+                alert('获取数据失败，请刷新页面重试！');
+            });
+        }
+        
+        // 渲染损失曲线
+        function renderLossCurve(data) {
+            const chart = echarts.init(document.getElementById('lossCurve'));
+            charts['lossCurve'] = chart;
+            
+            const lossData = getValidData(data.loss_history, [0]);
+            const valLossData = getValidData(data.val_loss_history || data.loss_history, lossData);
+            const xData = Array.from({length: lossData.length}, (_, i) => i + 1);
+            
+            chart.setOption({
+                tooltip: { trigger: 'axis' },
+                legend: { data: ['训练损失', '验证损失'], bottom: 0 },
+                grid: { left: '10%', right: '5%', top: '10%', bottom: '15%' },
+                xAxis: { type: 'category', name: 'Epoch', data: xData },
+                yAxis: { type: 'value', name: 'Loss' },
+                series: [
+                    {
+                        name: '训练损失',
+                        type: 'line',
+                        data: lossData,
+                        smooth: true,
+                        lineStyle: { color: '#165DFF', width: 2 },
+                        itemStyle: { color: '#165DFF' },
+                        areaStyle: { color: 'rgba(22, 93, 255, 0.1)' }
+                    },
+                    {
+                        name: '验证损失',
+                        type: 'line',
+                        data: valLossData,
+                        smooth: true,
+                        lineStyle: { color: '#0FC6C2', width: 2 },
+                        itemStyle: { color: '#0FC6C2' },
+                        areaStyle: { color: 'rgba(15, 198, 194, 0.1)' }
+                    }
+                ]
+            });
+        }
+        
+        // 渲染2D潜空间
+        function renderLatentSpace2D(data) {
+            const container = document.getElementById('latentSpace2D');
+            if (!container) return;
+
+            const z2d = data.z_2d || [];
+            const anomalyScores = data.anomaly_score || [];
+            const clusterLabels = data.cluster_labels || [];
+
+            if (z2d.length === 0) {
+                container.innerHTML = '<div style="text-align:center;padding:50px;color:#999;">暂无潜空间数据</div>';
+                return;
+            }
+
+            const chart = echarts.init(container);
+            charts['latentSpace2D'] = chart;
+            
+            // 准备2D数据 - 按聚类标签分组
+            const seriesData = {};
+            z2d.forEach((point, idx) => {
+                const cluster = clusterLabels[idx] || 0;
+                if (!seriesData[cluster]) {
+                    seriesData[cluster] = [];
+                }
+                seriesData[cluster].push({
+                    value: [point[0] || 0, point[1] || 0],
+                    score: anomalyScores[idx] || 0,
+                    idx: idx
+                });
+            });
+            
+            const series = Object.keys(seriesData).map((cluster, idx) => ({
+                name: '聚类 ' + cluster,
+                type: 'scatter',
+                data: seriesData[cluster],
+                symbolSize: 8,
+                itemStyle: {
+                    color: colors[idx % colors.length],
+                    opacity: 0.8
+                },
+                emphasis: {
+                    itemStyle: {
+                        opacity: 1,
+                        borderWidth: 2,
+                        borderColor: '#fff'
+                    }
+                }
+            }));
+            
+            chart.setOption({
+                tooltip: {
+                    trigger: 'item',
+                    formatter: function(params) {
+                        return `样本索引: ${params.data.idx}<br>坐标: [${params.value[0].toFixed(4)}, ${params.value[1].toFixed(4)}]<br>异常分数: ${(params.data.score || 0).toFixed(4)}`;
+                    }
+                },
+                legend: {
+                    data: Object.keys(seriesData).map(c => '聚类 ' + c),
+                    bottom: 0
+                },
+                grid: { left: '10%', right: '10%', top: '10%', bottom: '15%' },
+                xAxis: { 
+                    type: 'value', 
+                    name: '潜空间维度1',
+                    nameLocation: 'middle',
+                    nameGap: 25
+                },
+                yAxis: { 
+                    type: 'value', 
+                    name: '潜空间维度2',
+                    nameLocation: 'middle',
+                    nameGap: 35
+                },
+                series: series
+            });
+        }
+        
+        // 渲染异常分数分布
+        function renderAnomalyScoreDist(data) {
+            const chart = echarts.init(document.getElementById('anomalyScoreDist'));
+            charts['anomalyScoreDist'] = chart;
+            
+            const anomalyScores = getValidData(data.anomaly_score, [0]);
+            
+            // 分箱统计
+            const bins = Array(10).fill(0);
+            anomalyScores.forEach(score => {
+                const binIdx = Math.min(Math.floor(score * 10), 9);
+                bins[binIdx]++;
+            });
+            
+            chart.setOption({
+                tooltip: { trigger: 'axis' },
+                grid: { left: '10%', right: '5%', top: '10%', bottom: '15%' },
+                xAxis: {
+                    type: 'category',
+                    name: '异常分数区间',
+                    data: ['0-0.1', '0.1-0.2', '0.2-0.3', '0.3-0.4', '0.4-0.5', '0.5-0.6', '0.6-0.7', '0.7-0.8', '0.8-0.9', '0.9-1.0']
+                },
+                yAxis: { type: 'value', name: '样本数' },
+                series: [{
+                    type: 'bar',
+                    data: bins,
+                    itemStyle: {
+                        color: function(params) {
+                            return params.dataIndex >= 5 ? '#F53F3F' : '#165DFF';
+                        },
+                        borderRadius: [4, 4, 0, 0]
+                    },
+                    barWidth: '60%'
+                }]
+            });
+        }
+        
+        // 渲染重构误差分布
+        function renderReconErrorDist(data) {
+            const chart = echarts.init(document.getElementById('reconErrorDist'));
+            charts['reconErrorDist'] = chart;
+
+            const reconErrors = getValidData(data.recon_error_list, [0]);
+
+            // 安全计算分箱
+            let min = Infinity, max = -Infinity;
+            for (let i = 0; i < reconErrors.length; i++) {
+                if (reconErrors[i] < min) min = reconErrors[i];
+                if (reconErrors[i] > max) max = reconErrors[i];
+            }
+            if (!isFinite(min)) { min = 0; max = 1; }
+
+            const range = max - min;
+            const binWidth = range > 1e-12 ? range / 10 : 0.1;
+            const bins = Array(10).fill(0);
+
+            reconErrors.forEach(error => {
+                const binIdx = Math.min(Math.floor((error - min) / binWidth), 9);
+                bins[Math.max(0, binIdx)]++;
+            });
+
+            const labels = Array.from({length: 10}, (_, i) =>
+                (min + i * binWidth).toFixed(3) + '-' + (min + (i + 1) * binWidth).toFixed(3)
+            );
+            
+            chart.setOption({
+                tooltip: { trigger: 'axis' },
+                grid: { left: '10%', right: '5%', top: '10%', bottom: '20%' },
+                xAxis: {
+                    type: 'category',
+                    name: '重构误差区间',
+                    data: labels,
+                    axisLabel: { rotate: 30, fontSize: 10 }
+                },
+                yAxis: { type: 'value', name: '样本数' },
+                series: [{
+                    type: 'bar',
+                    data: bins,
+                    itemStyle: {
+                        color: '#0FC6C2',
+                        borderRadius: [4, 4, 0, 0]
+                    },
+                    barWidth: '70%'
+                }]
+            });
+        }
+        
+        // 渲染特征重要性
+        function renderFeatureImportance(data) {
+            const container = document.getElementById('featureImportance');
+            const importance = data.feature_importance || {};
+
+            // 排序特征
+            const sortedFeatures = Object.entries(importance)
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 10);
+
+            if (sortedFeatures.length === 0) {
+                container.innerHTML = '<div style="text-align:center;color:var(--gray-400);padding:40px;">暂无特征重要性数据，请先完成模型训练</div>';
+                return;
+            }
+
+            const maxValue = sortedFeatures.reduce((max, f) => Math.max(max, f[1]), 0) || 1;
+            
+            let html = '';
+            sortedFeatures.forEach(([name, value], idx) => {
+                const percentage = (value / maxValue * 100).toFixed(1);
+                const color = colors[idx % colors.length];
+                html += `
+                    <div class="feature-bar">
+                        <div class="feature-name">${name}</div>
+                        <div class="feature-progress">
+                            <div class="feature-fill" style="width: ${percentage}%; background: ${color};"></div>
+                        </div>
+                        <div class="feature-value">${value.toFixed(4)}</div>
+                    </div>
+                `;
+            });
+            
+            container.innerHTML = html || '<div style="text-align:center;color:var(--gray-400);">暂无特征重要性数据</div>';
+        }
+
+        // ====== 智能诊断文本生成 ======
+        function generateAllDiagnostics(data, stats) {
+            // --- 1. 训练损失曲线诊断 ---
+            generateLossDiagnosis(data, stats);
+            // --- 2. 潜空间聚类诊断 ---
+            generateLatentDiagnosis(data, stats);
+            // --- 3. 异常分数诊断 ---
+            generateAnomalyDiagnosis(data, stats);
+            // --- 4. 重构误差诊断 ---
+            generateReconDiagnosis(data, stats);
+        }
+
+        function generateLossDiagnosis(data, stats) {
+            var loss = data.loss_history || [];
+            var valLoss = data.val_loss_history || loss;
+            if (loss.length === 0) return;
+
+            var finalLoss = loss[loss.length - 1];
+            var finalVal = valLoss[valLoss.length - 1];
+            var gap = Math.abs(finalLoss - finalVal);
+            var epochs = stats.epochs || loss.length;
+            var stopped = data.early_stopped;
+            var domain = (data.domain || '').toLowerCase();
+
+            // 计算最后 30% 轮次的波动（收敛稳定性）
+            var tail = Math.max(1, Math.floor(loss.length * 0.3));
+            var tailLoss = loss.slice(-tail);
+            var tailMean = tailLoss.reduce(function(a,b){return a+b;},0) / tailLoss.length;
+            var tailVariance = tailLoss.reduce(function(s,v){return s+(v-tailMean)*(v-tailMean);},0) / tailLoss.length;
+            var stable = tailVariance < 0.002;
+
+            // 评估等级
+            var quality, badgeClass, badgeText;
+            if (finalLoss < 0.5 && stable) {
+                quality = 'excellent'; badgeClass = 'excellent'; badgeText = '训练质量：优秀 ★★★';
+            } else if (finalLoss < 1.0 && stable) {
+                quality = 'good'; badgeClass = 'good'; badgeText = '训练质量：良好 ★★';
+            } else if (stable) {
+                quality = 'warning'; badgeClass = 'warning'; badgeText = '训练质量：一般 ★';
+            } else {
+                quality = 'poor'; badgeClass = 'poor'; badgeText = '训练质量：需优化';
+            }
+
+            var desc = '';
+            desc += '<p>最终训练损失 <b class="metric-highlight">' + finalLoss.toFixed(4) + '</b>';
+            desc += '，验证损失 <b class="metric-highlight">' + finalVal.toFixed(4) + '</b>';
+            desc += '，间隙 ' + gap.toFixed(4) + '。</p>';
+
+            if (stable) {
+                desc += '<p>✅ 收敛稳定：最后 ' + tail + ' 轮波动极小，模型已到达全局最优解附近。</p>';
+            } else {
+                desc += '<p>⚠️ 损失仍有波动，建议增加训练轮数或降低学习率。</p>';
+            }
+
+            if (stopped) {
+                desc += '<p>⏹️ 训练触发早停机制，连续 ' + (data.early_stop_patience || '—') + ' 轮无改善后自动终止。</p>';
+            }
+
+            // 领域特定建议
+            if (domain.indexOf('web') !== -1 || domain.indexOf('traffic') !== -1) {
+                desc += '<p style="margin-top:8px;color:var(--gray-400);font-size:12px;">💡 Web 流量数据维度多、噪声高，Loss 在 0.5-1.5 范围属于<em>特征压缩的合理平衡点</em>——既过滤随机波动，又保留核心信号。</p>';
+            }
+
+            document.getElementById('lossDesc').innerHTML = desc;
+            var badge = document.getElementById('lossBadge');
+            badge.innerHTML = '<span class="metric-badge ' + badgeClass + '">' + badgeText + '</span>';
+        }
+
+        function generateLatentDiagnosis(data, stats) {
+            var sil = stats.silhouette_score;
+            var calinski = stats.calinski_score || 0;
+            var davies = stats.davies_bouldin_score || 0;
+            var distMean = stats.latent_distance_mean;
+            var nFeatures = stats.n_features || 0;
+            var nSeqs = stats.n_sequences || 0;
+            var domain = (data.domain || '').toLowerCase();
+
+            if (sil === undefined || sil === null) return;
+
+            var quality, badgeClass, badgeText;
+            if (sil > 0.5) {
+                quality = 'excellent'; badgeClass = 'excellent'; badgeText = '聚类质量：优秀 (轮廓系数 ' + sil.toFixed(2) + ')';
+            } else if (sil > 0.3) {
+                quality = 'good'; badgeClass = 'good'; badgeText = '聚类质量：良好 (轮廓系数 ' + sil.toFixed(2) + ')';
+            } else if (sil > 0.15) {
+                quality = 'warning'; badgeClass = 'warning'; badgeText = '聚类质量：一般 (轮廓系数 ' + sil.toFixed(2) + ')';
+            } else {
+                quality = 'poor'; badgeClass = 'poor'; badgeText = '聚类质量：较差 (轮廓系数 ' + sil.toFixed(2) + ')';
+            }
+
+            var desc = '';
+            desc += '<p>轮廓系数 <b class="metric-highlight">' + sil.toFixed(3) + '</b>（-1~1）。</p>';
+
+            if (sil > 0.5) {
+                desc += '<p>✅ 数据在潜空间中形成了<em>清晰的模式簇</em>，说明模型成功捕捉到了数据内在的周期性规律与特征结构。不同簇之间的边界分明，可用于识别正常/异常行为模式。</p>';
+            } else if (sil > 0.3) {
+                desc += '<p>✅ 聚类结构可见，但边界略有重叠。潜空间中存在一定模式区分能力，可辅助异常检测。</p>';
+            } else if (sil > 0.15) {
+                desc += '<p>⚠️ 数据分布较为散乱。可能原因：数据内在规律复杂、噪声水平较高，或训练尚不充分。建议增加训练轮数或增大 Latent 维度。</p>';
+            } else {
+                desc += '<p>❌ 潜空间中未见明显聚类结构。数据可能缺乏清晰的模式分组，或模型尚需进一步调优。</p>';
+            }
+
+            if (distMean !== undefined && distMean > 0) {
+                desc += '<p style="margin-top:6px;">平均簇内距离：<b>' + distMean.toFixed(4) + '</b>（越小越紧凑）。</p>';
+            }
+
+            if (davies > 0) {
+                desc += '<p style="font-size:11px;color:var(--gray-400);">Davies-Bouldin: ' + davies.toFixed(3) + '</p>';
+            }
+
+            document.getElementById('latentDesc').innerHTML = desc;
+            var badge = document.getElementById('latentBadge');
+            badge.innerHTML = '<span class="metric-badge ' + badgeClass + '">' + badgeText + '</span>';
+        }
+
+        function generateAnomalyDiagnosis(data, stats) {
+            var anomalyCount = stats.anomaly_count || 0;
+            var anomalyRatio = stats.anomaly_ratio || 0;
+            var threshold = data.anomaly_threshold || 0;
+            var totalSamples = stats.n_sequences || 0;
+            var domain = (data.domain || '').toLowerCase();
+
+            if (totalSamples === 0) return;
+
+            // 检查异常分数分布的偏斜程度
+            var scores = data.anomaly_score || [];
+            var highScoreCount = scores.filter(function(s) { return s > 0.7; }).length;
+            var highRatio = scores.length > 0 ? highScoreCount / scores.length : 0;
+
+            var quality, badgeClass, badgeText;
+            if (anomalyRatio < 5) {
+                quality = 'excellent'; badgeClass = 'excellent'; badgeText = '异常占比：正常 (' + anomalyRatio.toFixed(1) + '%)';
+            } else if (anomalyRatio < 15) {
+                quality = 'good'; badgeClass = 'good'; badgeText = '异常占比：偏高 (' + anomalyRatio.toFixed(1) + '%)';
+            } else if (anomalyRatio < 30) {
+                quality = 'warning'; badgeClass = 'warning'; badgeText = '异常占比：偏高 (' + anomalyRatio.toFixed(1) + '%)';
+            } else {
+                quality = 'poor'; badgeClass = 'poor'; badgeText = '异常占比：过高 (' + anomalyRatio.toFixed(1) + '%)';
+            }
+
+            var desc = '';
+            desc += '<p>检测到 <b class="anomaly-highlight">' + anomalyCount + '</b> 个异常样本，占比 ' + anomalyRatio.toFixed(1) + '%。</p>';
+            desc += '<p>判定阈值：<b>' + threshold.toFixed(4) + '</b>（90% 分位数）。</p>';
+
+            if (anomalyRatio < 5) {
+                desc += '<p>✅ 异常占比合理。模型成功学习到正常数据分布，离群点仅占极小比例，系统运行状态良好。</p>';
+                if (domain.indexOf('web') !== -1 || domain.indexOf('traffic') !== -1) {
+                    desc += '<p style="margin-top:4px;">🕵️ 建议核查异常高分段是否存在<em>爬虫接入</em>或 <em>DDoS 攻击</em>导致的突发流量峰值。</p>';
+                }
+            } else if (anomalyRatio < 15) {
+                desc += '<p>⚠️ 异常占比略高。建议检查原始数据中异常标签的比例是否合理，或适当上调异常判定阈值。</p>';
+            } else {
+                desc += '<p>❌ 异常占比过高。可能原因：阈值设置过严、数据本身波动大、或存在大量真实异常事件。建议人工核实。</p>';
+            }
+
+            if (highRatio > 0.1) {
+                desc += '<p style="margin-top:4px;font-size:11px;">📌 高分异常样本占比 ' + (highRatio*100).toFixed(1) + '%，建议重点关注 score > 0.7 的数据点。</p>';
+            }
+
+            document.getElementById('anomalyDesc').innerHTML = desc;
+            var badge = document.getElementById('anomalyBadge');
+            badge.innerHTML = '<span class="metric-badge ' + badgeClass + '">' + badgeText + '</span>';
+        }
+
+        function generateReconDiagnosis(data, stats) {
+            var reconMean = stats.recon_error_mean;
+            var reconStd = stats.recon_error_std;
+            var nFeatures = stats.n_features || 0;
+            var domain = (data.domain || '').toLowerCase();
+            var reconErrors = data.recon_error_list || [];
+
+            if (reconMean === undefined || reconMean === null) return;
+
+            // 计算偏度和正态性（简化版：偏度 = mean/median 的经验比例）
+            var sorted = reconErrors.slice().sort(function(a,b){return a-b;});
+            var median = sorted.length > 0 ? sorted[Math.floor(sorted.length/2)] : reconMean;
+            var skewRatio = median > 1e-8 ? reconMean / median : 1;
+
+            var quality, badgeClass, badgeText;
+            var cv = reconMean > 1e-8 ? reconStd / reconMean : 0;
+            if (reconMean < 0.5 && cv < 2) {
+                quality = 'excellent'; badgeClass = 'excellent'; badgeText = '重构质量：优秀 ★★★';
+            } else if (reconMean < 1.0 && cv < 3) {
+                quality = 'good'; badgeClass = 'good'; badgeText = '重构质量：良好 ★★';
+            } else if (reconMean < 2.0) {
+                quality = 'warning'; badgeClass = 'warning'; badgeText = '重构质量：一般 ★';
+            } else {
+                quality = 'poor'; badgeClass = 'poor'; badgeText = '重构质量：需优化';
+            }
+
+            var desc = '';
+            desc += '<p>平均重构误差 <b class="metric-highlight">' + reconMean.toFixed(4) + '</b></p>';
+            desc += '<p>标准差 <b>' + reconStd.toFixed(4) + '</b>（变异系数 ' + cv.toFixed(2) + '）</p>';
+
+            if (reconMean < 0.3) {
+                desc += '<p>✅ 极高拟合度。模型精准学习到了正常数据的"指纹"，重构曲线几乎完美跟随原始走势。任何微小偏离都会被捕捉为潜在异常。</p>';
+            } else if (reconMean < 0.8) {
+                desc += '<p>✅ 拟合良好。重构曲线平滑地跟随了原始数据的主要趋势，有效过滤了随机噪声，保留了关键特征。</p>';
+            } else if (reconMean < 1.5) {
+                desc += '<p>⚠️ 中等拟合。鉴于 ' + nFeatures + ' 维输入特征的压缩难度，当前误差在可接受范围。模型保留了主要模式，但对细节的重建能力有限。</p>';
+            } else {
+                desc += '<p>❌ 拟合不足。重构误差偏大，模型可能遗漏了重要时序特征。建议：增大 Latent 维度、增加 LSTM 单元或延长训练。</p>';
+            }
+
+            if (skewRatio > 1.5) {
+                desc += '<p style="margin-top:4px;font-size:11px;">📌 重构误差分布呈长尾偏斜，少量样本具有极高重构误差——这些往往就是异常点。</p>';
+            }
+
+            document.getElementById('reconDesc').innerHTML = desc;
+            var badge = document.getElementById('reconBadge');
+            badge.innerHTML = '<span class="metric-badge ' + badgeClass + '">' + badgeText + '</span>';
+        }
+
+        // 页面加载
+        $(document).ready(function() {
+            loadAllCharts();
+        });
+
+        // 窗口resize
+        window.addEventListener('resize', function() {
+            Object.values(charts).forEach(chart => chart && chart.resize());
+        });
+    </script>
+</body>
+</html>

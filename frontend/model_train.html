@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>模型训练 - 时序生成数据的潜空间可视分析</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="/static/lib/echarts.min.js"></script>
+    <style>
+        .param-card {
+            background: var(--gray-100);
+            border-radius: 8px;
+            padding: 16px;
+            margin-bottom: 12px;
+        }
+        .param-label {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        .param-value {
+            background: var(--primary-color);
+            color: white;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 12px;
+        }
+        .progress-container {
+            background: var(--gray-200);
+            border-radius: 8px;
+            height: 8px;
+            overflow: hidden;
+            margin-top: 8px;
+        }
+        .progress-bar {
+            background: linear-gradient(90deg, #165DFF 0%, #0FC6C2 100%);
+            height: 100%;
+            border-radius: 8px;
+            transition: width 0.3s ease;
+        }
+        .metric-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 12px;
+            margin-top: 16px;
+        }
+        .metric-box {
+            background: white;
+            border-radius: 8px;
+            padding: 16px;
+            text-align: center;
+            box-shadow: var(--shadow-sm);
+        }
+        .metric-box-value {
+            font-size: 20px;
+            font-weight: 700;
+            color: var(--primary-color);
+        }
+        .metric-box-label {
+            font-size: 12px;
+            color: var(--gray-400);
+            margin-top: 4px;
+        }
+        .log-entry {
+            padding: 4px 0;
+            border-bottom: 1px solid var(--gray-200);
+        }
+        .log-entry.success { color: var(--success-color); }
+        .log-entry.error { color: var(--danger-color); }
+        .log-entry.info { color: var(--gray-500); }
+    </style>
+</head>
+<body>
+    <!-- 导航栏 -->
+    <div class="navbar">
+        <div class="logo"><i class="fas fa-project-diagram"></i> 时序生成数据的潜空间可视分析软件</div>
+        <div class="nav-links">
+            <a href="/"><i class="fas fa-home"></i> 首页</a>
+            <a href="/data-manage"><i class="fas fa-database"></i> 数据管理</a>
+            <a href="/model-train" class="active"><i class="fas fa-cogs"></i> 模型训练</a>
+            <a href="/visualization"><i class="fas fa-chart-line"></i> 可视化分析</a>
+        </div>
+    </div>
+
+    <!-- 主容器 -->
+    <div class="container">
+        <!-- 训练配置卡片 -->
+        <div class="card">
+            <h2><i class="fas fa-sliders-h"></i> 训练参数配置</h2>
+            
+            <form id="trainForm">
+                <!-- 数据集选择 -->
+                <div class="param-card" style="margin-bottom: 16px;">
+                    <div class="param-label">
+                        <span><i class="fas fa-database"></i> 选择数据集</span>
+                    </div>
+                    <select id="datasetSelect" style="width: 100%; padding: 8px; border-radius: 4px; border: 1px solid var(--gray-300);">
+                        <option value="">-- 请选择数据集 --</option>
+                    </select>
+                    <small style="color: var(--gray-400);">请先在数据管理页面上传数据，或从首页加载数据域</small>
+                </div>
+
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; margin-bottom: 16px;">
+                    <div class="param-card">
+                        <div class="param-label">
+                            <span><i class="fas fa-sync"></i> 训练轮数（Epochs）</span>
+                            <span class="param-value" id="epochsValue">30</span>
+                        </div>
+                        <input type="range" id="epochs" min="10" max="100" value="30" 
+                               oninput="document.getElementById('epochsValue').textContent = this.value">
+                        <small style="color: var(--gray-400);">建议值：20-50，越大训练越充分</small>
+                    </div>
+
+                    <div class="param-card">
+                        <div class="param-label">
+                            <span><i class="fas fa-layer-group"></i> 批次大小（Batch Size）</span>
+                            <span class="param-value" id="batchSizeValue">32</span>
+                        </div>
+                        <input type="range" id="batchSize" min="8" max="128" value="32" step="8"
+                               oninput="document.getElementById('batchSizeValue').textContent = this.value">
+                        <small style="color: var(--gray-400);">建议值：16-64</small>
+                    </div>
+
+                    <div class="param-card">
+                        <div class="param-label">
+                            <span><i class="fas fa-cube"></i> 潜空间维度（Latent Dim）</span>
+                            <span class="param-value" id="latentDimValue">8</span>
+                        </div>
+                        <input type="range" id="latentDim" min="2" max="32" value="8"
+                               oninput="document.getElementById('latentDimValue').textContent = this.value">
+                        <small style="color: var(--gray-400);">建议值：4-16</small>
+                    </div>
+
+                    <div class="param-card">
+                        <div class="param-label">
+                            <span><i class="fas fa-clock"></i> 时间窗口（Timesteps）</span>
+                            <span class="param-value" id="timestepsValue">50</span>
+                        </div>
+                        <input type="range" id="timesteps" min="20" max="200" value="50" step="10"
+                               oninput="document.getElementById('timestepsValue').textContent = this.value">
+                        <small style="color: var(--gray-400);">建议值：30-100</small>
+                    </div>
+                </div>
+
+                <button type="submit" class="btn btn-lg btn-success" style="width: 100%;">
+                    <i class="fas fa-play"></i> 开始训练模型
+                </button>
+            </form>
+        </div>
+
+        <!-- 训练进度卡片 -->
+        <div class="card" id="progressCard" style="display: none;">
+            <h2><i class="fas fa-spinner fa-spin"></i> 训练进度</h2>
+            <div class="progress-container">
+                <div class="progress-bar" id="progressBar" style="width: 0%"></div>
+            </div>
+            <div style="text-align: center; margin-top: 8px; color: var(--gray-500);">
+                <span id="progressText">准备训练...</span>
+            </div>
+        </div>
+
+        <!-- 实时训练曲线卡片 -->
+        <div class="card">
+            <h2><i class="fas fa-chart-line"></i> 训练损失曲线</h2>
+            <div id="trainCurveChart" style="width: 100%; height: 350px;"></div>
+        </div>
+
+        <!-- 训练结果卡片 -->
+        <div class="card" id="resultCard" style="display: none;">
+            <h2><i class="fas fa-trophy"></i> 训练结果</h2>
+            <div class="metric-grid" id="resultMetrics"></div>
+        </div>
+
+        <!-- 训练状态卡片 -->
+        <div class="card">
+            <h2><i class="fas fa-tasks"></i> 训练状态与日志</h2>
+            <div id="trainStatus" class="alert alert-warning">
+                <i class="fas fa-info-circle"></i> 等待训练开始...
+            </div>
+            <div id="trainLog" style="background-color: var(--gray-100); padding: 16px; border-radius: var(--border-radius-md); height: 250px; overflow-y: auto; font-family: 'Consolas', monospace; font-size: 12px;">
+                <div class="log-entry info">系统就绪，等待训练开始...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 脚本 -->
+    <script src="/static/lib/jquery.min.js"></script>
+    <script src="/static/js/common.js"></script>
+    <script>
+        // 初始化训练曲线图表
+        let trainChart = null;
+        
+        function initTrainChart() {
+            trainChart = echarts.init(document.getElementById('trainCurveChart'));
+            trainChart.setOption({
+                title: { text: '训练与验证损失曲线', left: 'center' },
+                tooltip: { trigger: 'axis' },
+                legend: { data: ['训练损失', '验证损失'], bottom: 0 },
+                xAxis: { type: 'category', name: 'Epoch', data: [] },
+                yAxis: { type: 'value', name: 'Loss' },
+                series: [
+                    {
+                        name: '训练损失',
+                        type: 'line',
+                        data: [],
+                        smooth: true,
+                        lineStyle: { color: '#165DFF', width: 2 },
+                        itemStyle: { color: '#165DFF' },
+                        areaStyle: { color: 'rgba(22, 93, 255, 0.1)' }
+                    },
+                    {
+                        name: '验证损失',
+                        type: 'line',
+                        data: [],
+                        smooth: true,
+                        lineStyle: { color: '#0FC6C2', width: 2 },
+                        itemStyle: { color: '#0FC6C2' },
+                        areaStyle: { color: 'rgba(15, 198, 194, 0.1)' }
+                    }
+                ],
+                grid: { left: '10%', right: '5%', top: '15%', bottom: '15%' }
+            });
+        }
+
+        // 更新训练曲线
+        function updateTrainChart(lossHistory, valLossHistory) {
+            if (!trainChart) initTrainChart();
+            const epochs = lossHistory.map((_, i) => i + 1);
+            trainChart.setOption({
+                xAxis: { data: epochs },
+                series: [
+                    { data: lossHistory },
+                    { data: valLossHistory || lossHistory }
+                ]
+            });
+        }
+
+        // 添加日志
+        function addLog(message, type = 'info') {
+            const logDiv = $('#trainLog');
+            const entry = $('<div class="log-entry ' + type + '">[' + new Date().toLocaleTimeString() + '] ' + message + '</div>');
+            logDiv.append(entry);
+            logDiv.scrollTop(logDiv[0].scrollHeight);
+        }
+
+        // 更新进度条
+        function updateProgress(current, total) {
+            const percent = Math.round((current / total) * 100);
+            $('#progressBar').css('width', percent + '%');
+            $('#progressText').text(`Epoch ${current}/${total} (${percent}%)`);
+        }
+
+        // 加载可用数据集列表
+        function loadDatasetList() {
+            $.get('/api/files', function(res) {
+                if (res.code === 200 && res.data.files.length > 0) {
+                    const select = $('#datasetSelect');
+                    select.empty();
+                    select.append('<option value="">-- 请选择数据集 --</option>');
+                    res.data.files.forEach(file => {
+                        const selected = localStorage.getItem('selectedFile') === file ? 'selected' : '';
+                        select.append(`<option value="${file}" ${selected}>${file}</option>`);
+                    });
+                }
+            });
+        }
+        
+        // 数据集选择变更时更新localStorage
+        $('#datasetSelect').change(function() {
+            const selectedFile = $(this).val();
+            if (selectedFile) {
+                localStorage.setItem('selectedFile', selectedFile);
+            }
+        });
+
+        // 模型训练逻辑
+        $('#trainForm').submit(function(e) {
+            e.preventDefault();
+            
+            // 检查是否已选择数据集
+            const selectedFile = $('#datasetSelect').val() || localStorage.getItem('selectedFile');
+            if (!selectedFile) {
+                alert('请先选择数据集！');
+                return;
+            }
+            
+            // 获取参数
+            const params = {
+                filename: selectedFile,
+                epochs: parseInt($('#epochs').val()),
+                batch_size: parseInt($('#batchSize').val()),
+                latent_dim: parseInt($('#latentDim').val()),
+                timesteps: parseInt($('#timesteps').val())
+            };
+
+            // 初始化
+            initTrainChart();
+            $('#progressCard').show();
+            $('#resultCard').hide();
+            updateProgress(0, params.epochs);
+
+            // 更新状态
+            $('#trainStatus').removeClass('alert-warning alert-danger alert-success').addClass('alert-success');
+            $('#trainStatus').html('<span class="loading"></span> 模型训练中，请耐心等待...');
+            $('#trainLog').html('');
+            addLog('开始训练...', 'info');
+            addLog(`参数配置：数据集=${params.filename}, Epochs=${params.epochs}, Batch=${params.batch_size}, Latent=${params.latent_dim}, Timesteps=${params.timesteps}`, 'info');
+            $('#trainForm button').prop('disabled', true);
+
+            // 发起训练请求
+            $.ajax({
+                url: '/api/train-model',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify(params),
+                success: function(res) {
+                    console.log('训练响应:', res);
+                    if (res.code == 200) {
+                        // 更新训练曲线
+                        if (res.data && res.data.loss_history) {
+                            updateTrainChart(res.data.loss_history, res.data.val_loss_history);
+                        }
+                        
+                        // 训练成功
+                        $('#trainStatus').removeClass('alert-warning alert-danger').addClass('alert-success');
+                        $('#trainStatus').html('<i class="fas fa-check-circle"></i> 训练完成！');
+                        
+                        // 显示结果
+                        $('#resultCard').show();
+                        displayResults(res.data);
+                        
+                        // 添加日志
+                        addLog('训练完成！', 'success');
+                        addLog(`训练耗时: ${res.data.train_time}秒`, 'info');
+                        addLog(`平均重构误差: ${res.data.recon_error_mean}`, 'info');
+                        addLog(`异常样本数: ${res.data.anomaly_count} (${res.data.anomaly_ratio}%)`, 'info');
+                        addLog(`轮廓系数: ${res.data.silhouette_score}`, 'info');
+                        
+                        // 记录训练次数
+                        let trainCount = localStorage.getItem('trainCount') || 0;
+                        localStorage.setItem('trainCount', parseInt(trainCount) + 1);
+
+                        // 添加跳转按钮
+                        if ($('#viewResultBtn').length === 0) {
+                            $('#trainStatus').append('<br><br><a href="/visualization" id="viewResultBtn" class="btn btn-outline"><i class="fas fa-chart-line"></i> 查看可视化结果</a>');
+                        }
+                    } else {
+                        // 训练失败
+                        $('#trainStatus').removeClass('alert-warning alert-success').addClass('alert-danger');
+                        $('#trainStatus').html('<i class="fas fa-exclamation-circle"></i> 训练失败：' + (res.msg || '未知错误'));
+                        addLog('训练失败: ' + (res.msg || '未知错误'), 'error');
+                        if (res.detail) {
+                            addLog('错误详情: ' + res.detail.substring(0, 500), 'error');
+                        }
+                    }
+                },
+                error: function(xhr, status, error) {
+                    console.error('训练错误:', xhr, status, error);
+                    $('#trainStatus').removeClass('alert-warning alert-success').addClass('alert-danger');
+                    let errorMsg = '网络请求失败';
+                    if (xhr.status === 0) {
+                        errorMsg = '无法连接到服务器，请检查后端是否运行';
+                    } else if (xhr.responseJSON && xhr.responseJSON.msg) {
+                        errorMsg = xhr.responseJSON.msg;
+                    } else if (xhr.responseText) {
+                        errorMsg = xhr.responseText.substring(0, 200);
+                    }
+                    $('#trainStatus').html('<i class="fas fa-exclamation-circle"></i> ' + errorMsg);
+                    addLog('请求失败: ' + errorMsg, 'error');
+                },
+                complete: function() {
+                    $('#trainForm button').prop('disabled', false);
+                    $('#progressBar').css('width', '100%');
+                    $('#progressText').text('训练完成');
+                }
+            });
+        });
+        
+        // 显示训练结果
+        function displayResults(data) {
+            const metrics = [
+                { label: '训练耗时', value: data.train_time + 's', color: '#165DFF' },
+                { label: '平均重构误差', value: data.recon_error_mean, color: '#0FC6C2' },
+                { label: '重构误差标准差', value: data.recon_error_std, color: '#FF7D00' },
+                { label: '异常样本数', value: data.anomaly_count, color: '#F53F3F' },
+                { label: '异常占比', value: data.anomaly_ratio + '%', color: '#00B42A' },
+                { label: '轮廓系数', value: data.silhouette_score, color: '#722ED1' }
+            ];
+            
+            let html = '';
+            metrics.forEach(m => {
+                html += `
+                    <div class="metric-box">
+                        <div class="metric-box-value" style="color: ${m.color}">${m.value}</div>
+                        <div class="metric-box-label">${m.label}</div>
+                    </div>
+                `;
+            });
+            $('#resultMetrics').html(html);
+        }
+        
+
+
+        // 页面加载时初始化
+        $(document).ready(function() {
+            initTrainChart();
+            loadDatasetList();
+        });
+    </script>
+</body>
+</html>

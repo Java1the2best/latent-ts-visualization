@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>数据管理 - 时序生成数据的潜空间可视分析</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="/static/lib/echarts.min.js"></script>
+    <style>
+        .data-stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+        .stat-item {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 16px;
+            border-radius: 8px;
+            text-align: center;
+        }
+        .stat-value {
+            font-size: 24px;
+            font-weight: 700;
+        }
+        .stat-label {
+            font-size: 12px;
+            opacity: 0.9;
+            margin-top: 4px;
+        }
+        .preview-section {
+            margin-top: 24px;
+            padding-top: 24px;
+            border-top: 1px solid var(--gray-200);
+        }
+        .feature-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 8px;
+        }
+        .feature-tag {
+            background: var(--primary-color);
+            color: white;
+            padding: 4px 12px;
+            border-radius: 16px;
+            font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+    <!-- 导航栏 -->
+    <div class="navbar">
+        <div class="logo"><i class="fas fa-project-diagram"></i> 时序生成数据的潜空间可视分析软件</div>
+        <div class="nav-links">
+            <a href="/"><i class="fas fa-home"></i> 首页</a>
+            <a href="/data-manage" class="active"><i class="fas fa-database"></i> 数据管理</a>
+            <a href="/model-train"><i class="fas fa-cogs"></i> 模型训练</a>
+            <a href="/visualization"><i class="fas fa-chart-line"></i> 可视化分析</a>
+        </div>
+    </div>
+
+    <!-- 主容器 -->
+    <div class="container">
+        <!-- 数据上传卡片 -->
+        <div class="card">
+            <h2><i class="fas fa-upload"></i> 数据上传</h2>
+            <p>支持上传 CSV/Excel 格式的时序数据文件。</p>
+            
+            <form id="uploadForm" enctype="multipart/form-data" style="margin-top: 16px;">
+                <div class="file-upload" id="fileUpload" style="cursor: pointer; position: relative;">
+                    <i class="fas fa-cloud-upload-alt"></i>
+                    <p>点击或拖拽文件到此处上传</p>
+                    <small style="color: var(--gray-400);">支持 .csv, .xlsx 格式</small>
+                </div>
+                <input type="file" id="fileInput" name="file" accept=".csv,.xlsx,.xls" style="opacity: 0; position: absolute; width: 1px; height: 1px; pointer-events: none; z-index: -1;">
+                <button type="submit" class="btn btn-lg btn-success" style="width: 100%;">
+                    <i class="fas fa-save"></i> 确认上传
+                </button>
+            </form>
+        </div>
+
+        <!-- 数据列表卡片 -->
+        <div class="card">
+            <h2><i class="fas fa-list"></i> 已上传数据集</h2>
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th>文件名</th>
+                        <th>文件类型</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody id="fileList">
+                    {% for file in files %}
+                    <tr>
+                        <td><i class="fas fa-file-csv" style="color: var(--success-color); margin-right: 8px;"></i>{{ file }}</td>
+                        <td><span class="feature-tag">{{ file.split('.')[-1].upper() }}</span></td>
+                        <td>
+                            <button class="btn btn-outline btn-sm" onclick="previewFile('{{ file }}')">
+                                <i class="fas fa-eye"></i> 预览
+                            </button>
+                            <button class="btn btn-success btn-sm" onclick="useFile('{{ file }}')">
+                                <i class="fas fa-check"></i> 选择使用
+                            </button>
+                            <button class="btn btn-danger btn-sm" onclick="deleteFile('{{ file }}')">
+                                <i class="fas fa-trash"></i> 删除
+                            </button>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <!-- 数据预览卡片 -->
+        <div class="card" id="previewCard" style="display: none;">
+            <h2><i class="fas fa-table"></i> 数据预览 <span id="previewFileName" style="color: var(--primary-color);"></span></h2>
+            
+            <!-- 数据统计 -->
+            <div class="data-stats" id="dataStats">
+                <div class="stat-item">
+                    <div class="stat-value" id="statRows">-</div>
+                    <div class="stat-label">样本数</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-value" id="statCols">-</div>
+                    <div class="stat-label">特征数</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-value" id="statMemory">-</div>
+                    <div class="stat-label">数据大小</div>
+                </div>
+            </div>
+            
+            <!-- 特征列表 -->
+            <div style="margin-bottom: 16px;">
+                <h3 style="font-size: 14px; color: var(--gray-500); margin-bottom: 8px;">特征列表</h3>
+                <div class="feature-tags" id="featureTags"></div>
+            </div>
+            
+            <!-- 数据表格 -->
+            <div style="overflow-x: auto; margin-bottom: 24px;">
+                <table class="table" id="previewTable">
+                    <thead id="previewHead"></thead>
+                    <tbody id="previewBody"></tbody>
+                </table>
+            </div>
+            
+            <!-- 数据可视化 -->
+            <div class="preview-section">
+                <h3><i class="fas fa-chart-area"></i> 数据趋势可视化</h3>
+                <div id="dataChart" style="width: 100%; height: 350px;"></div>
+            </div>
+            
+            <!-- 统计摘要 -->
+            <div class="preview-section">
+                <h3><i class="fas fa-calculator"></i> 统计摘要</h3>
+                <div id="statsChart" style="width: 100%; height: 300px;"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 脚本 -->
+    <script src="/static/lib/jquery.min.js"></script>
+    <script src="/static/js/common.js"></script>
+    <script>
+        // === 上传虚线框交互（使用原生 JS 确保 file input 可靠触发）===
+        var dropZone = document.getElementById('fileUpload');
+        var fileInput = document.getElementById('fileInput');
+
+        if (dropZone && fileInput) {
+            // A. 点击虚线框 -> 弹出文件管理器
+            dropZone.addEventListener('click', function() {
+                fileInput.click();
+            });
+
+            // B. 选择文件后更新显示
+            fileInput.addEventListener('change', function(e) {
+                var fileName = e.target.files && e.target.files[0] ? e.target.files[0].name : '';
+                if (fileName) {
+                    dropZone.querySelector('p').textContent = '已选择文件：' + fileName;
+                }
+            });
+
+            // C. 拖拽上传
+            dropZone.addEventListener('dragover', function(e) {
+                e.preventDefault();
+                this.style.background = 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)';
+                this.style.color = 'white';
+            });
+
+            dropZone.addEventListener('dragleave', function(e) {
+                e.preventDefault();
+                this.style.background = '';
+                this.style.color = '';
+            });
+
+            dropZone.addEventListener('drop', function(e) {
+                e.preventDefault();
+                this.style.background = '';
+                this.style.color = '';
+                var files = e.dataTransfer.files;
+                if (files.length > 0) {
+                    var file = files[0];
+                    var ext = file.name.split('.').pop().toLowerCase();
+                    if (['csv', 'xlsx', 'xls'].indexOf(ext) !== -1) {
+                        var dt = new DataTransfer();
+                        dt.items.add(file);
+                        fileInput.files = dt.files;
+                        this.querySelector('p').textContent = '已选择文件：' + file.name;
+                        // 触发 change 事件
+                        var evt = new Event('change', { bubbles: true });
+                        fileInput.dispatchEvent(evt);
+                    } else {
+                        alert('请上传 CSV 或 Excel 文件！');
+                    }
+                }
+            });
+        }
+
+        $('#uploadForm').submit(function(e) {
+            e.preventDefault();
+            const formData = new FormData(this);
+            
+            $.ajax({
+                url: '/api/upload-data',
+                type: 'POST',
+                data: formData,
+                contentType: false,
+                processData: false,
+                beforeSend: function() {
+                    $('#uploadForm button').html('<span class="loading"></span> 上传中...');
+                    $('#uploadForm button').prop('disabled', true);
+                },
+                success: function(res) {
+                    if (res.code === 200) {
+                        alert('上传成功！');
+                        location.reload();
+                    } else {
+                        alert('上传失败：' + res.msg);
+                    }
+                },
+                error: function() {
+                    alert('上传失败，请重试！');
+                },
+                complete: function() {
+                    $('#uploadForm button').html('<i class="fas fa-save"></i> 确认上传');
+                    $('#uploadForm button').prop('disabled', false);
+                }
+            });
+        });
+
+        // 删除文件
+        function deleteFile(filename) {
+            if (confirm('确定要删除 ' + filename + ' 吗？此操作不可恢复！')) {
+                $.ajax({
+                    url: '/api/delete-data',
+                    type: 'POST',
+                    contentType: 'application/json',
+                    data: JSON.stringify({filename: filename}),
+                    success: function(res) {
+                        if (res.code === 200) {
+                            alert('删除成功！');
+                            location.reload();
+                        } else {
+                            alert('删除失败：' + res.msg);
+                        }
+                    }
+                });
+            }
+        }
+
+        // 选择使用文件（跳转到训练页）
+        function useFile(filename) {
+            localStorage.setItem('selectedFile', filename);
+            window.location.href = '/model-train';
+        }
+
+        // 预览文件
+        function previewFile(filename) {
+            // 显示预览卡片
+            $('#previewCard').show();
+            $('#previewFileName').text('(' + filename + ')');
+            
+            // 调用API获取数据预览
+            $.get('/api/preview-data?filename=' + encodeURIComponent(filename), function(res) {
+                if (res.code === 200) {
+                    const data = res.data;
+                    
+                    // 更新统计信息
+                    $('#statRows').text(data.rows.toLocaleString());
+                    $('#statCols').text(data.cols);
+                    $('#statMemory').text((data.rows * data.cols * 8 / 1024 / 1024).toFixed(2) + ' MB');
+                    
+                    // 显示特征标签
+                    let tagsHtml = '';
+                    data.columns.forEach((col, idx) => {
+                        const dtype = data.dtypes[col] || 'unknown';
+                        tagsHtml += `<span class="feature-tag" title="${dtype}">${col}</span>`;
+                    });
+                    $('#featureTags').html(tagsHtml);
+                    
+                    // 渲染表头
+                    let headHtml = '<tr>';
+                    data.columns.forEach(col => {
+                        headHtml += `<th>${col}</th>`;
+                    });
+                    headHtml += '</tr>';
+                    $('#previewHead').html(headHtml);
+                    
+                    // 渲染数据行
+                    let bodyHtml = '';
+                    data.head.forEach((row, idx) => {
+                        bodyHtml += '<tr>';
+                        data.columns.forEach(col => {
+                            const val = row[col];
+                            let displayVal = val;
+                            if (typeof val === 'number') {
+                                displayVal = val.toFixed(4);
+                            }
+                            bodyHtml += `<td>${displayVal}</td>`;
+                        });
+                        bodyHtml += '</tr>';
+                    });
+                    $('#previewBody').html(bodyHtml);
+                    
+                    // 渲染趋势图
+                    renderTrendChart(data);
+                    
+                    // 渲染统计图
+                    renderStatsChart(data);
+                    
+                    // 滚动到预览区域
+                    $('#previewCard')[0].scrollIntoView({ behavior: 'smooth' });
+                } else {
+                    alert('预览失败：' + res.msg);
+                }
+            }).fail(function() {
+                alert('获取预览数据失败');
+            });
+        }
+        
+        // 渲染趋势图
+        function renderTrendChart(data) {
+            const chart = echarts.init(document.getElementById('dataChart'));
+            const colors = ['#165DFF', '#0FC6C2', '#FF7D00', '#F53F3F', '#00B42A', '#722ED1', '#EB2F96', '#13C2C2'];
+            
+            const series = [];
+            const maxFeatures = Math.min(data.columns.length, 8);
+            
+            for (let i = 0; i < maxFeatures; i++) {
+                const col = data.columns[i];
+                if (col === 'start_date' || col === 'end_date') continue;
+                
+                const values = data.head.map(row => parseFloat(row[col]) || 0);
+                series.push({
+                    name: col,
+                    type: 'line',
+                    data: values,
+                    smooth: true,
+                    symbol: 'none',
+                    lineStyle: { width: 2 },
+                    itemStyle: { color: colors[i % colors.length] }
+                });
+            }
+            
+            chart.setOption({
+                title: { text: '前10个样本特征趋势', left: 'center', textStyle: { fontSize: 14 } },
+                tooltip: { trigger: 'axis' },
+                legend: { bottom: 0, type: 'scroll' },
+                grid: { left: '5%', right: '5%', top: '15%', bottom: '15%' },
+                xAxis: { 
+                    type: 'category', 
+                    data: Array.from({length: data.head.length}, (_, i) => i + 1),
+                    name: '样本序号'
+                },
+                yAxis: { type: 'value', name: '数值' },
+                series: series
+            });
+        }
+        
+        // 渲染统计图
+        function renderStatsChart(data) {
+            const chart = echarts.init(document.getElementById('statsChart'));
+            
+            const metrics = ['mean', 'std', 'min', 'max'];
+            const metricNames = { mean: '均值', std: '标准差', min: '最小值', max: '最大值' };
+            const colors = { mean: '#165DFF', std: '#0FC6C2', min: '#00B42A', max: '#F53F3F' };
+            
+            const series = metrics.map(metric => ({
+                name: metricNames[metric],
+                type: 'bar',
+                data: data.columns
+                    .filter(col => col !== 'start_date' && col !== 'end_date')
+                    .map(col => data.describe[col] ? data.describe[col][metric] || 0 : 0),
+                itemStyle: { color: colors[metric] }
+            }));
+            
+            chart.setOption({
+                title: { text: '特征统计摘要', left: 'center', textStyle: { fontSize: 14 } },
+                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                legend: { bottom: 0 },
+                grid: { left: '5%', right: '5%', top: '15%', bottom: '15%' },
+                xAxis: { 
+                    type: 'category', 
+                    data: data.columns.filter(col => col !== 'start_date' && col !== 'end_date'),
+                    axisLabel: { rotate: 30 }
+                },
+                yAxis: { type: 'value', name: '数值' },
+                series: series
+            });
+        }
+    </script>
+</body>
+</html>
