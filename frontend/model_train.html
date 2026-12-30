@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>模型训练 - 时序生成数据的潜空间可视分析</title>
     <link rel="stylesheet" href="/static/css/style.css">
-    <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="/static/lib/font-awesome/css/all.min.css">
     <script src="/static/lib/echarts.min.js"></script>
     <style>
         .param-card {
@@ -255,23 +255,34 @@
         // 加载可用数据集列表
         function loadDatasetList() {
             $.get('/api/files', function(res) {
+                const select = $('#datasetSelect');
+                select.empty();
+                select.append('<option value="">-- 请选择数据集 --</option>');
+                
                 if (res.code === 200 && res.data.files.length > 0) {
-                    const select = $('#datasetSelect');
-                    select.empty();
-                    select.append('<option value="">-- 请选择数据集 --</option>');
                     res.data.files.forEach(file => {
-                        const selected = localStorage.getItem('selectedFile') === file ? 'selected' : '';
-                        select.append(`<option value="${file}" ${selected}>${file}</option>`);
+                        select.append(`<option value="${file}">${file}</option>`);
                     });
+                    $('#trainStatus').removeClass('alert-danger').addClass('alert-warning');
+                    $('#trainStatus').html('<i class="fas fa-info-circle"></i> 已发现 ' + res.data.files.length + ' 个数据集，请选择后开始训练');
+                } else {
+                    // 没有数据集的提示
+                    $('#trainStatus').removeClass('alert-warning alert-success').addClass('alert-danger');
+                    $('#trainStatus').html('<i class="fas fa-exclamation-triangle"></i> ' +
+                        '<strong>暂无数据集！</strong><br><br>' +
+                        '请先前往 <a href="/data-manage" style="color: #165DFF;">「数据管理」</a> 上传 CSV 数据文件，' +
+                        '或从 <a href="/" style="color: #165DFF;">首页</a> 加载领域数据。');
+                    addLog('未检测到任何数据集，请先上传数据', 'error');
                 }
             });
         }
         
-        // 数据集选择变更时更新localStorage
+        // 数据集选择变更时重置训练状态提示
         $('#datasetSelect').change(function() {
             const selectedFile = $(this).val();
             if (selectedFile) {
-                localStorage.setItem('selectedFile', selectedFile);
+                $('#trainStatus').removeClass('alert-danger alert-success').addClass('alert-warning');
+                $('#trainStatus').html('<i class="fas fa-info-circle"></i> 数据集已选择：' + selectedFile + '，点击「开始训练模型」即可');
             }
         });
 
@@ -279,10 +290,16 @@
         $('#trainForm').submit(function(e) {
             e.preventDefault();
             
-            // 检查是否已选择数据集
-            const selectedFile = $('#datasetSelect').val() || localStorage.getItem('selectedFile');
+            // 检查是否已选择数据集（弃用 localStorage 回退，避免过期文件名导致虚假提交）
+            const selectedFile = $('#datasetSelect').val();
             if (!selectedFile) {
-                alert('请先选择数据集！');
+                const hasFiles = $('#datasetSelect option').length > 1;
+                const warningMsg = hasFiles 
+                    ? '⚠️ 请从下拉列表中选择一个数据集后再开始训练'
+                    : '⚠️ 当前没有任何数据集。\n\n请先前往「数据管理」页面上传 CSV 数据文件，\n或从首页加载领域数据。';
+                $('#trainStatus').removeClass('alert-warning alert-success alert-danger').addClass('alert-danger');
+                $('#trainStatus').html('<i class="fas fa-exclamation-circle"></i> ' + warningMsg.replace(/\n/g, '<br>'));
+                addLog('训练取消：未选择数据集', 'error');
                 return;
             }
             

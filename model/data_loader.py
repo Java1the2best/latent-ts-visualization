@@ -82,7 +82,7 @@ class TimeMMDDataLoader:
     
     def __init__(self, data_folder='data', timemmd_path=None):
         self.data_folder = data_folder
-        self.timemmd_path = timemmd_path or os.environ.get('TIMEMMD_PATH', 'D:/Time-MMD')
+        self.timemmd_path = timemmd_path or os.environ.get('TIMEMMD_PATH', os.path.join(data_folder))
         self.scalers = {}
         self.downloaded_domains = set()
         
@@ -153,14 +153,15 @@ class TimeMMDDataLoader:
             print(f"{domain} 数据已存在，跳过加载")
             return numerical_file
         
-        # 优先从本地 Time-MMD 数据集加载
+        # 本地数据集已删除，引导用户上传
         if domain in self.local_domains:
             print(f"从本地 Time-MMD 数据集加载 {domain} 数据...")
             data = self._load_local_domain_data(domain)
         else:
-            # 本地没有则生成模拟数据
-            print(f"本地数据集未找到 {domain}，生成模拟数据...")
-            data = self._generate_realistic_domain_data(domain)
+            raise ValueError(
+                f"{self.DOMAINS[domain]['name']} 领域无内置数据集。\n"
+                f"请自行准备 CSV 文件，通过「数据管理」页面上传。"
+            )
         
         # 保存数据
         data.to_csv(numerical_file, index=False)

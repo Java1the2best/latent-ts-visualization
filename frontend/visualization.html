@@ -5,10 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>可视化分析 - 时序生成数据的潜空间可视分析</title>
     <link rel="stylesheet" href="/static/css/style.css">
-    <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="/static/lib/font-awesome/css/all.min.css">
     <!-- 引入可视化库 -->
     <script src="/static/lib/echarts.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/echarts-gl@2/dist/echarts-gl.min.js"></script>
+    <!-- echarts-gl: 本地加载，失败则自动降级为 2D 模式 -->
+    <script>var ECHARTS_GL_LOADED = false;</script>
+    <script src="/static/lib/echarts-gl.min.js" onload="ECHARTS_GL_LOADED=true" onerror="console.warn('echarts-gl 未加载（离线模式），3D 图表将自动使用 2D 模式')" async></script>
     <style>
         /* === 分析行：图表 70% + 诊断面板 30% === */
         .analysis-row {
@@ -787,53 +789,61 @@
                 z3d = z2d.map(function(p){ return [p[0]||0, p[1]||0, 0]; });
             }
 
-            var chart = echarts.init(container);
-            charts['latentSpace3D'] = chart;
+            try {
+                var chart = echarts.init(container);
+                charts['latentSpace3D'] = chart;
 
-            var seriesData = {};
-            var clusters = {};
-            z3d.forEach(function(point, idx) {
-                var cluster = clusterLabels[idx] || 0;
-                if (!seriesData[cluster]) { seriesData[cluster] = []; clusters[cluster] = []; }
-                seriesData[cluster].push([point[0]||0, point[1]||0, point[2]||0]);
-                clusters[cluster].push({ idx: idx, score: anomalyScores[idx]||0 });
-            });
+                var seriesData = {};
+                var clusters = {};
+                z3d.forEach(function(point, idx) {
+                    var cluster = clusterLabels[idx] || 0;
+                    if (!seriesData[cluster]) { seriesData[cluster] = []; clusters[cluster] = []; }
+                    seriesData[cluster].push([point[0]||0, point[1]||0, point[2]||0]);
+                    clusters[cluster].push({ idx: idx, score: anomalyScores[idx]||0 });
+                });
 
-            var series = Object.keys(seriesData).map(function(cluster, ci) {
-                var cname = clusterNames[cluster] || 'Cluster ' + cluster;
-                return {
-                    name: cname,
-                    type: 'scatter3D',
-                    data: seriesData[cluster],
-                    symbolSize: 6,
-                    itemStyle: {
-                        color: colors[ci % colors.length],
-                        opacity: 0.85,
-                        shadowBlur: 10,
-                        shadowColor: colors[ci % colors.length]
+                var series = Object.keys(seriesData).map(function(cluster, ci) {
+                    var cname = clusterNames[cluster] || 'Cluster ' + cluster;
+                    return {
+                        name: cname,
+                        type: 'scatter3D',
+                        data: seriesData[cluster],
+                        symbolSize: 6,
+                        itemStyle: {
+                            color: colors[ci % colors.length],
+                            opacity: 0.85,
+                            shadowBlur: 10,
+                            shadowColor: colors[ci % colors.length]
+                        },
+                        emphasis: { itemStyle: { opacity: 1, shadowBlur: 20, shadowColor: '#00f2ff' } }
+                    };
+                });
+
+                chart.setOption({
+                    tooltip: {
+                        formatter: function(params) {
+                            return '样本 #' + params.dataIndex + '<br>坐标: [' +
+                                params.value[0].toFixed(4) + ', ' + params.value[1].toFixed(4) + ', ' + params.value[2].toFixed(4) + ']';
+                        }
                     },
-                    emphasis: { itemStyle: { opacity: 1, shadowBlur: 20, shadowColor: '#00f2ff' } }
-                };
-            });
-
-            chart.setOption({
-                tooltip: {
-                    formatter: function(params) {
-                        return '样本 #' + params.dataIndex + '<br>坐标: [' +
-                            params.value[0].toFixed(4) + ', ' + params.value[1].toFixed(4) + ', ' + params.value[2].toFixed(4) + ']';
-                    }
-                },
-                legend: { data: series.map(function(s){return s.name;}), bottom: 0, textStyle: {color:'#94a3b8'} },
-                grid3D: {
-                    viewControl: { autoRotate: true, autoRotateSpeed: 0.8, distance: 150 },
-                    boxWidth: 120, boxHeight: 120, boxDepth: 120,
-                    environment: '#0a0e14'
-                },
-                xAxis3D: { name: 'Dim 1', nameTextStyle: {color:'#64748b'} },
-                yAxis3D: { name: 'Dim 2', nameTextStyle: {color:'#64748b'} },
-                zAxis3D: { name: 'Dim 3', nameTextStyle: {color:'#64748b'} },
-                series: series
-            });
+                    legend: { data: series.map(function(s){return s.name;}), bottom: 0, textStyle: {color:'#94a3b8'} },
+                    grid3D: {
+                        viewControl: { autoRotate: true, autoRotateSpeed: 0.8, distance: 150 },
+                        boxWidth: 120, boxHeight: 120, boxDepth: 120,
+                        environment: '#0a0e14'
+                    },
+                    xAxis3D: { name: 'Dim 1', nameTextStyle: {color:'#64748b'} },
+                    yAxis3D: { name: 'Dim 2', nameTextStyle: {color:'#64748b'} },
+                    zAxis3D: { name: 'Dim 3', nameTextStyle: {color:'#64748b'} },
+                    series: series
+                });
+            } catch(e) {
+                console.warn('3D图表渲染失败，降级为2D模式:', e.message);
+                container.innerHTML = '<div style="color:#f59e0b;text-align:center;padding:60px;">' +
+                    '<i class="fas fa-exclamation-triangle" style="font-size:48px;margin-bottom:16px;"></i>' +
+                    '<p>3D 图表渲染失败（离线模式），请切换 2D 视图查看</p>' +
+                    '</div>';
+            }
         }
         var selectedLatentIdx = -1;
         

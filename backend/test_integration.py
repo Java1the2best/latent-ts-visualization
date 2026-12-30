@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+#覆盖了从数据读入、训练、结果序列化、到 HTTP API 的全链路
 """
 Integration test — end-to-end verification
 Run: cd backend && venv\\Scripts\\python.exe test_integration.py
@@ -104,6 +105,130 @@ for key in ['silhouette_score', 'recon_error_mean', 'anomaly_ratio',
             'train_time', 'epochs', 'n_sequences', 'n_features',
             'cluster_names', 'cluster_profiles']:
     check(result.get(key) is not None, '%s in result' % key)
+
+# ─── 5. API Endpoint Tests (Flask test client) ───────
+# NOTE: This app uses JSON body 'code' field for status, HTTP status is always 200
+print('\n--- 5. API Endpoints ---')
+
+# Set up temp upload folder for API tests
+api_upload_dir = os.path.join(tmpdir, 'api_uploads')
+api_temp_dir = os.path.join(tmpdir, 'api_temp')
+os.makedirs(api_upload_dir, exist_ok=True)
+os.makedirs(api_temp_dir, exist_ok=True)
+
+# Import Flask app with overridden paths
+from app import app as flask_app
+flask_app.config['UPLOAD_FOLDER'] = api_upload_dir
+flask_app.config['TEMP_FOLDER'] = api_temp_dir
+flask_app.config['TESTING'] = True
+
+# Patch module-level globals
+import app as app_mod
+app_mod.UPLOAD_FOLDER = api_upload_dir
+app_mod.TEMP_FOLDER = api_temp_dir
+
+client = flask_app.test_client()
+
+# 5a. Health endpoint
+r = client.get('/api/health')
+d = r.get_json()
+check(d['code'] == 200, '/api/health code=200')
+check('data' in d, '/api/health has data field')
+check('uploaded_files' in d['data'], '/api/health reports uploaded_files')
+
+# 5b. File list
+r = client.get('/api/files')
+d = r.get_json()
+check(d['code'] == 200, '/api/files code=200')
+check(len(d['data']['files']) == 0, '/api/files empty when no uploads')
+
+# 5c. Train without dataset → code 400
+r = client.post('/api/train-model', json={})
+d = r.get_json()
+check(d['code'] == 400, 'empty body → code 400')
+
+r = client.post('/api/train-model', json={'filename': '', 'epochs': 30})
+d = r.get_json()
+check(d['code'] == 400, 'empty filename → code 400')
+
+r = client.post('/api/train-model', json={'filename': 'nonexistent.csv', 'epochs': 30})
+d = r.get_json()
+check(d['code'] == 404, 'nonexistent file → code 404')
+check('文件' in d.get('msg', ''), '404 msg mentions file')
+
+# 5d. Train with empty CSV (0 bytes) → code 400
+empty_csv = os.path.join(api_upload_dir, 'empty.csv')
+with io.open(empty_csv, 'w', encoding='utf-8') as f:
+    f.write('')
+r = client.post('/api/train-model',
+                json={'filename': 'empty.csv', 'epochs': 30, 'batch_size': 32,
+                      'latent_dim': 4, 'timesteps': 30})
+d = r.get_json()
+check(d['code'] == 400, 'empty file (0 bytes) → code 400')
+check('空' in d.get('msg', ''), 'empty file msg has "空"')
+
+# 5e. Train with header-only CSV → code 400
+header_csv = os.path.join(api_upload_dir, 'header_only.csv')
+with io.open(header_csv, 'w', encoding='utf-8') as f:
+    f.write('a,b,c\n')
+r = client.post('/api/train-model',
+                json={'filename': 'header_only.csv', 'epochs': 30, 'batch_size': 32,
+                      'latent_dim': 4, 'timesteps': 30})
+d = r.get_json()
+check(d['code'] == 400, 'header-only CSV → code 400')
+check('表头' in d.get('msg', ''), 'header-only msg has "表头"')
+
+# 5f. Train with too-few-rows CSV → code 400
+few_csv = os.path.join(api_upload_dir, 'few_rows.csv')
+with io.open(few_csv, 'w', encoding='utf-8') as f:
+    f.write('a,b,c\n')
+    for i in range(10):
+        f.write(f'{i},{i*2},{i*3}\n')
+r = client.post('/api/train-model',
+                json={'filename': 'few_rows.csv', 'epochs': 30, 'batch_size': 32,
+                      'latent_dim': 4, 'timesteps': 30})
+d = r.get_json()
+check(d['code'] == 400, '<100 rows → code 400')
+check('行' in d.get('msg', ''), 'too few rows msg has "行"')
+
+# 5g. Invalid training params → code 400
+valid_csv = os.path.join(api_upload_dir, 'valid.csv')
+with io.open(valid_csv, 'w', encoding='utf-8') as f:
+    f.write('time,a,b,c,d,e\n')
+    for i in range(200):
+        import math as _m
+        vs = ','.join(f'{_m.sin(i*0.1 + j)*5 + j*10 + 50:.3f}' for j in range(5))
+        f.write(f'2020-01-{min(i+1,28):02d},{vs}\n')
+
+r = client.post('/api/train-model',
+                json={'filename': 'valid.csv', 'epochs': 9999, 'batch_size': 32,
+                      'latent_dim': 4, 'timesteps': 30})
+d = r.get_json()
+check(d['code'] == 400, 'out-of-range epochs → code 400')
+check('参数' in d.get('msg', ''), 'bad params msg has "参数"')
+
+# 5h. Train with valid data → code 200 (minimal 5 epochs)
+r = client.post('/api/train-model',
+                json={'filename': 'valid.csv', 'epochs': 5, 'batch_size': 16,
+                      'latent_dim': 4, 'timesteps': 20})
+d = r.get_json()
+check(d['code'] == 200, 'valid data → code 200')
+check(d.get('msg') == '训练完成', 'valid data msg = 训练完成')
+check('train_time' in d.get('data', {}), 'returns train_time')
+check('anomaly_count' in d.get('data', {}), 'returns anomaly_count')
+check('silhouette_score' in d.get('data', {}), 'returns silhouette_score')
+check('feature_importance' in d.get('data', {}), 'returns feature_importance')
+check('z_2d' in d.get('data', {}), 'returns z_2d')
+check('anomaly_score_list' in d.get('data', {}), 'returns anomaly_score_list')
+
+# 5i. HTML pages
+r = client.get('/splash')
+check(r.status_code == 200, '/splash returns 200')
+check(b'<!DOCTYPE' in r.data, '/splash is HTML')
+
+r = client.get('/')
+check(r.status_code == 200, '/ returns 200')
+check(b'<!DOCTYPE' in r.data, '/ is HTML')
 
 # ─── Cleanup ──────────────────────────────────────────
 shutil.rmtree(tmpdir, ignore_errors=True)

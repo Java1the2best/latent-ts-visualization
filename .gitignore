@@ -30,3 +30,7 @@ server.log
 
 # Env
 .env
+
+# Local config / backups
+.claude/settings.local.json
+model/train_vae.py.backup

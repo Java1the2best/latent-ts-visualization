@@ -1,6 +1,8 @@
 import os
 import json
 import logging
+import atexit
+import gc
 import numpy as np
 from sklearn.manifold import TSNE
 from sklearn.decomposition import PCA
@@ -17,6 +19,8 @@ from werkzeug.utils import secure_filename
 import sys
 import time
 import threading
+import urllib.request
+import webbrowser
 
 # 修复 Windows 终端中文编码问题
 if sys.platform == 'win32':
@@ -27,20 +31,78 @@ if sys.platform == 'win32':
 
 # 添加模型路径
 sys.path.append(os.path.join(os.path.dirname(__file__), '../model'))
-from train_vae import train_lstm_vae
 from data_loader import TimeMMDDataLoader
 from validators import validate_csv_schema, ValidationError
 
-# 日志配置
+# TensorFlow 懒加载 — 不在启动时导入，只在用户点击"训练"时才加载
+_train_lstm_vae = None
+_tf_loaded = False
+
+def _get_train_fn():
+    """懒加载 LSTM-VAE 训练函数，首次调用时导入 TensorFlow"""
+    global _train_lstm_vae, _tf_loaded
+    if _train_lstm_vae is None:
+        # 屏蔽 TensorFlow 噪声日志
+        os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '2')
+        os.environ.setdefault('TF_ENABLE_ONEDNN_OPTS', '0')
+        # 限制线程数，降低 TensorFlow 峰值内存占用（本项目数据量小，足够）
+        os.environ.setdefault('TF_NUM_INTRAOP_THREADS', '2')
+        os.environ.setdefault('TF_NUM_INTEROP_THREADS', '2')
+        import tensorflow as tf
+        tf.get_logger().setLevel('ERROR')
+        try:
+            tf.config.threading.set_intra_op_parallelism_threads(2)
+            tf.config.threading.set_inter_op_parallelism_threads(2)
+        except Exception:
+            pass
+        # GPU 显存按需分配
+        try:
+            gpus = tf.config.experimental.list_physical_devices('GPU')
+            for gpu in gpus:
+                tf.config.experimental.set_memory_growth(gpu, True)
+            if gpus:
+                logger.info(f'检测到 {len(gpus)} GPU，已启用按需显存分配')
+        except Exception:
+            pass
+        from train_vae import train_lstm_vae
+        _train_lstm_vae = train_lstm_vae
+        _tf_loaded = True
+        logger.info('TensorFlow 已加载（首次训练触发）')
+    return _train_lstm_vae
+
+# ==== 项目根目录和日志目录 ====
+BASE_DIR = os.path.dirname(__file__)
+PROJECT_ROOT = os.path.abspath(os.path.join(BASE_DIR, '..'))
+LOGS_DIR = os.path.join(PROJECT_ROOT, 'logs')
+os.makedirs(LOGS_DIR, exist_ok=True)
+
+# 日志配置 - 使用 logs/ 目录
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s [%(levelname)s] %(message)s',
     handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler(os.path.join(os.path.dirname(__file__), 'server.log'), encoding='utf-8')
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler(os.path.join(LOGS_DIR, 'app.log'), encoding='utf-8'),
+        logging.FileHandler(os.path.join(BASE_DIR, 'server.log'), encoding='utf-8')  # 保留旧日志位置
     ]
 )
 logger = logging.getLogger(__name__)
+
+# ==== 离线模式检测 ====
+def check_network():
+    """检测网络连接状态"""
+    try:
+        urllib.request.urlopen('https://www.baidu.com', timeout=2)
+        return True
+    except Exception:
+        return False
+
+IS_ONLINE = check_network()
+if not IS_ONLINE:
+    logger.warning('网络不可用，已切换至离线模式')
+    logger.info('Running in offline mode')
+else:
+    logger.info('网络连接正常，运行在在线模式')
 
 # 初始化 Flask 应用
 app = Flask(__name__,
@@ -49,7 +111,6 @@ app = Flask(__name__,
 CORS(app)
 
 # 配置
-BASE_DIR = os.path.dirname(__file__)
 UPLOAD_FOLDER = os.path.join(BASE_DIR, 'uploads')
 TEMP_FOLDER = os.path.join(BASE_DIR, 'temp')
 DATA_FOLDER = os.path.join(BASE_DIR, 'data')
@@ -155,6 +216,12 @@ def index():
     return render_template('index.html', data_count=len(files))
 
 
+@app.route('/splash')
+def splash():
+    """启动加载页 — 展示进度动画，后端就绪后自动跳转首页"""
+    return render_template('splash.html')
+
+
 @app.route('/data-manage')
 def data_manage():
     """数据管理页"""
@@ -188,17 +255,20 @@ def health_check():
         return jsonify({
             'code': 200,
             'status': 'running',
+            'offline_mode': not IS_ONLINE,
             'data': {
                 'uploaded_files': len(files),
                 'available_domains': len(data_loader.get_available_domains()),
                 'local_domains': len(data_loader.local_domains),
                 'has_trained_model': has_model,
+                'online': IS_ONLINE,
+                'tf_loaded': _tf_loaded,
                 'timestamp': time.strftime('%Y-%m-%d %H:%M:%S')
             }
         })
     except Exception as e:
         logger.error(f"健康检查失败: {e}")
-        return jsonify({'code': 500, 'status': 'error', 'msg': str(e)})
+        return jsonify({'code': 500, 'status': 'error', 'msg': str(e), 'offline_mode': not IS_ONLINE})
 
 
 @app.route('/api/domains', methods=['GET'])
@@ -216,9 +286,24 @@ def get_domains():
         return jsonify({'code': 500, 'msg': f'获取领域列表失败: {str(e)}'})
 
 
+@app.route('/api/network-status', methods=['GET'])
+def network_status():
+    """获取网络状态"""
+    global IS_ONLINE
+    IS_ONLINE = check_network()
+    return jsonify({
+        'code': 200,
+        'data': {
+            'online': IS_ONLINE,
+            'offline_mode': not IS_ONLINE
+        },
+        'msg': '网络正常' if IS_ONLINE else '已切换至离线模式，在线功能不可用，但本地功能正常'
+    })
+
+
 @app.route('/api/download-domain', methods=['POST'])
 def download_domain():
-    """加载/生成指定领域的 Time-MMD 数据 (优先本地数据集)"""
+    """加载指定领域的 Time-MMD 数据（仅限本地已有数据集）"""
     try:
         body = get_json()
         if not body:
@@ -227,14 +312,16 @@ def download_domain():
         domain = body.get('domain')
         if not domain:
             return jsonify({'code': 400, 'msg': '请指定数据领域（domain 参数不能为空）'})
-        force = body.get('force', False)
 
         if not isinstance(domain, str) or domain not in data_loader.DOMAINS:
             return jsonify({'code': 400, 'msg': f'未知领域: {domain}'})
 
-        # 加载数据 (优先本地 Time-MMD 数据集)，加锁保护
+        # 加载数据，加锁保护
         with _data_loader_lock:
-            filepath = data_loader.download_domain_data(domain, force_download=force)
+            try:
+                filepath = data_loader.download_domain_data(domain, force_download=False)
+            except ValueError as e:
+                return jsonify({'code': 400, 'msg': str(e)})
 
         filename = os.path.basename(filepath)
 
@@ -372,7 +459,7 @@ def upload_data():
         # 校验数据质量
         try:
             df, meta = validate_csv_schema(file_path)
-            logger.info(f"文件上传成功: {filename}, {meta['n_rows']}行×{meta['n_cols']}特征")
+            logger.info(f"文件上传成功: {filename}, {meta['n_rows']}行×{meta['n_features']}特征")
             warning = ''
             if meta.get('zero_var_cols'):
                 warning = f"已自动移除 {len(meta['zero_var_cols'])} 个方差为零的列"
@@ -382,8 +469,8 @@ def upload_data():
                 'filename': filename,
                 'info': {
                     'n_samples': meta['n_rows'],
-                    'n_features': meta['n_cols'],
-                    'feature_names': meta['numeric_cols'][:10]
+                    'n_features': meta['n_features'],
+                    'feature_names': meta['feature_names'][:10]
                 }
             })
         except ValidationError as e:
@@ -494,7 +581,23 @@ def train_model():
         if not os.path.exists(file_path):
             return jsonify({'code': 404, 'msg': f'数据文件不存在: {filename}'})
 
-        # 数据质量预检
+        # ===== 文件有效性前置校验（在加载 TensorFlow 之前）=====
+        # 1. 文件大小校验
+        file_size = os.path.getsize(file_path)
+        if file_size == 0:
+            return jsonify({'code': 400, 'msg': '数据集文件为空（0 字节），请检查文件内容'})
+
+        # 2. 快速行数检查（不依赖 Pandas）
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                header = f.readline()
+                first_data = f.readline()
+            if not first_data or not first_data.strip():
+                return jsonify({'code': 400, 'msg': '数据集只有表头没有数据行，请上传包含实际数据的 CSV 文件'})
+        except Exception as e:
+            return jsonify({'code': 400, 'msg': f'无法读取数据集文件：{str(e)}'})
+
+        # 3. 数据质量预检
         try:
             _, train_meta = validate_csv_schema(file_path)
         except ValidationError as e:
@@ -513,8 +616,9 @@ def train_model():
         logger.info(f"开始训练: file={filename}, epochs={epochs}, "
                     f"batch={batch_size}, latent={latent_dim}, timesteps={timesteps}")
 
-        # 训练
-        result = train_lstm_vae(
+        # 训练（懒加载 TensorFlow）
+        train_fn = _get_train_fn()
+        result = train_fn(
             file_path,
             epochs=epochs,
             batch_size=batch_size,
@@ -530,6 +634,15 @@ def train_model():
         logger.info(f"训练完成: 耗时={result.get('train_time', 0)}s, "
                     f"异常数={result.get('anomaly_count', 0)}, "
                     f"轮廓系数={result.get('silhouette_score', -1)}")
+
+        # 训练结束后释放 TensorFlow 资源，避免服务长期占用 1GB+ 内存
+        try:
+            import tensorflow as tf
+            tf.keras.backend.clear_session()
+            gc.collect()
+            logger.info('TensorFlow 资源已释放')
+        except Exception:
+            pass
 
         return jsonify({'code': 200, 'msg': '训练完成', 'data': result})
 
@@ -908,18 +1021,82 @@ def log_request():
 
 # 主函数
 if __name__ == '__main__':
-    print("=" * 60)
-    print("时序生成数据的潜空间可视分析软件")
-    print("LSTM-VAE Latent Space Visualization for Time Series")
-    print("=" * 60)
-    print(f"Data Folder:     {os.path.abspath(DATA_FOLDER)}")
-    print(f"Upload Folder:   {os.path.abspath(UPLOAD_FOLDER)}")
-    print(f"Temp Folder:     {os.path.abspath(TEMP_FOLDER)}")
-    print(f"Time-MMD Path:   {TIMEMMD_DATASET_PATH}")
-    with _data_loader_lock:
-        print(f"Local Domains:   {list(data_loader.local_domains.keys())}")
-    print("=" * 60)
-    print(f"Server starting at http://0.0.0.0:5000")
-    print(f"Health check:    http://localhost:5000/api/health")
-    print("=" * 60)
-    app.run(debug=True, host='0.0.0.0', port=5000, threaded=True)
+    # 解析命令行参数：--port PORT  或  --offline
+    import argparse
+    parser = argparse.ArgumentParser(description='LSTM-VAE 潜空间可视分析系统')
+    parser.add_argument('--port', type=int, default=int(os.environ.get('LATENT_VIZ_PORT', 5000)),
+                       help='服务器端口（默认 5000）')
+    parser.add_argument('--offline', action='store_true', help='强制离线模式')
+    args = parser.parse_args()
+
+    PORT = args.port
+
+    if args.offline:
+        import builtins
+        globals()['IS_ONLINE'] = False
+        logger.info('强制离线模式已启用')
+
+    # 端口冲突自动检测（300ms 快速验证）
+    import socket
+    def is_port_in_use(port):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            return s.connect_ex(('127.0.0.1', port)) == 0
+
+    if is_port_in_use(PORT):
+        logger.warning(f'端口 {PORT} 已被占用，尝试备用端口...')
+        for alt_port in range(PORT + 1, PORT + 11):
+            if not is_port_in_use(alt_port):
+                logger.info(f'切换到备用端口: {alt_port}')
+                PORT = alt_port
+                break
+        else:
+            logger.error(f'端口 {PORT}~{PORT+10} 均被占用，请手动释放端口后再试')
+            print(f'[ERROR] 端口 {PORT}~{PORT+10} 均被占用')
+            print('        请关闭占用端口的程序后重试')
+            print('        或使用命令: netstat -ano | findstr :5000 查看占用进程')
+            sys.exit(1)
+
+    # ==== 启动 LOGO ====
+    if sys.platform == 'win32':
+        import ctypes
+        ctypes.windll.kernel32.SetConsoleTitleW('LSTM-VAE Visual System')
+
+    logo = r"""
+    _     ____   __  __   _____ _      __     ______    ___   ____  
+   / \   / ___| |  \/  | | ____| |     \ \   / /\ \  / / \ |___ \ 
+  / _ \  \___ \ | |\/| | |  _| | |      \ \ / /  \ \/\/ / _ \  __) |
+ / ___ \  ___) || |  | | | |___| |___    \ V /    \_/\_/ ___ \/ __/ 
+/_/   \_\|____/ |_|  |_| |_____|_____|    \_/     (_)_(_)_/  \_\___|
+"""
+    for line in logo.strip().split('\n'):
+        logger.info(line)
+
+    logger.info(f'服务地址   http://127.0.0.1:{PORT}')
+    logger.info(f'离线模式   {"ON" if not IS_ONLINE else "OFF"}')
+    logger.info(f'TensorFlow {"已预加载" if _tf_loaded else "按需加载（首次训练触发）"}')
+    logger.info('-' * 60)
+
+    # run.bat 负责浏览器打开，此处仅作提示
+    logger.info(f'就绪 - 请访问 http://127.0.0.1:{PORT}/splash')
+
+    # 注册退出清理函数，释放资源
+    def _cleanup():
+        logger.info('正在释放资源...')
+        gc.collect()
+        if _tf_loaded:
+            try: 
+                import tensorflow as tf
+                tf.keras.backend.clear_session()
+                logger.info('TensorFlow session 已释放')
+            except Exception:
+                pass
+        try:
+            import matplotlib.pyplot as plt
+            plt.close('all')
+            logger.info('Matplotlib figures 已释放')
+        except Exception:
+            pass
+        logger.info('资源释放完成')
+    atexit.register(_cleanup)
+
+    app.run(debug=False, host='0.0.0.0', port=PORT, threaded=True)

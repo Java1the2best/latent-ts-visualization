@@ -8,6 +8,17 @@ from sklearn.preprocessing import StandardScaler
 from scipy.spatial.distance import cdist
 import sys
 import os
+
+# 修复 Windows 终端中文编码问题
+if sys.platform == 'win32':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+    try:
+        sys.stderr.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
 import warnings
 warnings.filterwarnings('ignore')
 
